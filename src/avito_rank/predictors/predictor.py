@@ -13,5 +13,5 @@ def predict_split(model_dir: Path, split: str, data_cfg: dict) -> pl.DataFrame:
     missing = set(model.features) - set(table.frame.columns)
     if missing:
         raise ValueError(f"Features missing in {split}: {sorted(missing)[:10]}")
-    X = table.frame.select(model.features).to_numpy().astype("float32")
+    X = table.frame.select(pl.col(model.features).cast(pl.Float32)).to_numpy()
     return table.keys.with_columns(pl.Series("score", model.predict(X)))

@@ -28,7 +28,8 @@ class Table:
 
     @property
     def X(self) -> np.ndarray:
-        return self.frame.select(self.features).to_numpy().astype(np.float32)
+        """Float32 matrix built in a single allocation (no extra copy: train X is several GB)."""
+        return self.frame.select(pl.col(self.features).cast(pl.Float32)).to_numpy().astype(np.float32, copy=False)
 
     @property
     def y(self) -> np.ndarray | None:

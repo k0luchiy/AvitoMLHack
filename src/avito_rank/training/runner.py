@@ -94,17 +94,19 @@ def train(cfg: Config) -> dict:
     np.random.seed(seed)
     started = time.time()
 
+    # Peak memory: the train frame and its matrix coexist only briefly; the frame is
+    # released before val is loaded (train X alone is ~3.5 GB for 40 shards).
     train_table = load_table("train", cfg.data, seed=seed)
-    val_table = load_table("val", cfg.data)
-    if train_table.features != val_table.features:
-        raise ValueError(f"Feature mismatch train/val: {set(train_table.features) ^ set(val_table.features)}")
     features = train_table.features
-    logger.info(f"train {train_table.frame.shape}, val {val_table.frame.shape}, {len(features)} features, "
-                f"loaded in {time.time() - started:.0f}s")
-
+    train_shape = train_table.frame.shape
     X, y, groups = train_table.X, train_table.y, train_table.groups
     train_info = {"rows": len(y), "feeds": len(groups), "positives": int(y.sum())}
     del train_table
+    val_table = load_table("val", cfg.data)
+    if features != val_table.features:
+        raise ValueError(f"Feature mismatch train/val: {set(features) ^ set(val_table.features)}")
+    logger.info(f"train {train_shape}, val {val_table.frame.shape}, {len(features)} features, "
+                f"X {X.nbytes / 1e9:.1f} GB, loaded in {time.time() - started:.0f}s")
     val_frame = val_table.frame
     runner = Runner(cfg, out, val_table.X, val_table.y, val_table.feed, [HOOKS.build(h) for h in cfg.hooks])
     for hook in runner.hooks:
