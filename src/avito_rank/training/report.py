@@ -1,0 +1,48 @@
+"""Writes the results table into the experiment README between markers:
+
+<!-- results:start -->
+...generated...
+<!-- results:end -->
+Everything outside the markers (hypothesis, conclusions) is written by people.
+"""
+from pathlib import Path
+
+START, END = "<!-- results:start -->", "<!-- results:end -->"
+
+
+def render(results: dict, run_path: Path) -> str:
+    val = results["val"]
+    lines = [
+        f"_Обновлено автоматически: {results['finished']}, commit `{results['git']['commit'][:7]}`"
+        f"{' (dirty)' if results['git']['dirty'] else ''}, артефакты: `{run_path}`_",
+        "",
+        "| Метрика | Значение |",
+        "|---|---:|",
+        f"| val NDCG | **{val['ndcg']:.5f}** |",
+        f"| val NDCG@10 | {val['ndcg_at_10']:.5f} |",
+        f"| val NDCG@30 | {val['ndcg_at_30']:.5f} |",
+        f"| лучший шаг | {results['best_step']} |",
+        f"| train: лент / строк | {results['train']['feeds']:,} / {results['train']['rows']:,} |",
+        f"| признаков | {results['n_features']} |",
+        f"| время обучения, с | {results['train_time_sec']} |",
+    ]
+    if "vs_baseline" in results:
+        b = results["vs_baseline"]
+        lines.append(f"| Δ к `{b['baseline']}` (95% CI) | {b['delta']:+.5f} [{b['ci95'][0]:+.5f}, {b['ci95'][1]:+.5f}] |")
+    if "mlflow" in results:
+        lines.append(f"| MLflow run | `{results['mlflow']['run_id']}` |")
+    lines += ["", "Срезы val NDCG:", ""]
+    for name, groups in results["slices"].items():
+        lines.append(f"- {name}: " + ", ".join(f"{k}: {v['ndcg']:.4f} ({v['feeds']})" for k, v in groups.items()))
+    return "\n".join(lines)
+
+
+def update_readme(readme: Path, results: dict, run_path: Path) -> None:
+    if not readme.exists():
+        return
+    text = readme.read_text()
+    if START not in text or END not in text:
+        return
+    head, rest = text.split(START, 1)
+    _, tail = rest.split(END, 1)
+    readme.write_text(f"{head}{START}\n{render(results, run_path)}\n{END}{tail}")

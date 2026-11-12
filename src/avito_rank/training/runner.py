@@ -1,0 +1,153 @@
+"""Training orchestration: config -> data -> model with hooks -> evaluation -> artifacts.
+
+Artifacts go to $AVITO_WORK_DIR/runs/<experiment id>/ (config.json, train.log,
+history.jsonl, model/, val_pred.parquet, results.json). A short results table is
+written into the experiment README between the results markers.
+"""
+import json
+import random
+import subprocess
+import time
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+from loguru import logger
+
+from .. import hooks as _hooks  # noqa: F401  (registers hooks)
+from .. import models as _models  # noqa: F401  (registers models)
+from ..core.config import Config
+from ..core.paths import REPO_ROOT, run_dir
+from ..core.registry import HOOKS, MODELS
+from ..features.tabular import load_table
+from ..metrics import ndcg_per_feed, ndcg_report, paired_bootstrap
+from .report import update_readme
+
+
+def git_state() -> dict:
+    def run(*args):
+        return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True).stdout.strip()
+
+    return {"commit": run("rev-parse", "HEAD") or "unknown", "branch": run("rev-parse", "--abbrev-ref", "HEAD"),
+            "dirty": bool(run("status", "--porcelain"))}
+
+
+class Runner:
+    def __init__(self, cfg: Config, out: Path, val_X: np.ndarray, val_y: np.ndarray, val_feed: np.ndarray, hooks):
+        self.cfg, self.run_dir = cfg, out
+        self.val_X, self.val_y, self.val_feed = val_X, val_y, val_feed
+        self.hooks = sorted(hooks, key=lambda h: h.priority)
+        self.best = {"metric": -np.inf, "step": 0, "metrics": {}}
+        self.best_pred: np.ndarray | None = None
+        self.evals_since_best = 0
+        self.should_stop = False
+        self.git = git_state()
+        self.started_at = datetime.now().isoformat(timespec="seconds")
+        self.monitor = cfg.get("evaluation", {}).get("monitor", "ndcg")
+
+    def evaluate(self, step: int, predict_fn) -> dict:
+        pred = predict_fn(self.val_X)
+        metrics = ndcg_report(self.val_feed, pred, self.val_y)
+        if metrics[self.monitor] > self.best["metric"]:
+            self.best = {"metric": metrics[self.monitor], "step": step, "metrics": metrics}
+            self.best_pred = pred
+            self.evals_since_best = 0
+        else:
+            self.evals_since_best += 1
+        for hook in self.hooks:
+            hook.after_eval(self, step, metrics)
+        return metrics
+
+
+def _slices(val: pl.DataFrame, per_feed: np.ndarray, feeds: np.ndarray) -> dict:
+    info = val.group_by("feed_id").agg(pl.len().alias("size"), pl.col("hist_len").first().alias("hist")) \
+        if "hist_len" in val.columns else val.group_by("feed_id").agg(pl.len().alias("size"), pl.lit(-1).alias("hist"))
+    frame = pl.DataFrame({"feed_id": feeds, "v": per_feed}).join(info, on="feed_id")
+    frame = frame.with_columns(
+        pl.col("size").cut([20, 50, 100], labels=["5-20", "21-50", "51-100", "101-300"]).alias("feed_size"),
+        pl.col("hist").cut([0, 63, 255], labels=["0", "1-63", "64-255", "256"]).alias("history"),
+    )
+    return {
+        col: {str(r[col]): {"ndcg": round(r["v"], 5), "feeds": r["n"]}
+              for r in frame.group_by(col).agg(pl.col("v").mean(), pl.len().alias("n")).sort(col).iter_rows(named=True)}
+        for col in ("feed_size", "history")
+    }
+
+
+def _save_results(out: Path, results: dict, readme: Path | None) -> None:
+    (out / "results.json").write_text(json.dumps(results, indent=2, ensure_ascii=False) + "\n")
+    if readme is not None:
+        update_readme(readme, results, out)
+
+
+def train(cfg: Config) -> dict:
+    exp = cfg.experiment
+    out = run_dir(exp.id)
+    if out.exists() and any(out.iterdir()) and not cfg.get("overwrite", False):
+        raise FileExistsError(f"{out} exists; pass --set overwrite=true or change experiment.id")
+    out.mkdir(parents=True, exist_ok=True)
+    sink = logger.add(out / "train.log")
+    cfg.dump(out / "config.json")
+    seed = int(exp.get("seed", 0))
+    random.seed(seed)
+    np.random.seed(seed)
+    started = time.time()
+
+    train_table = load_table("train", cfg.data, seed=seed)
+    val_table = load_table("val", cfg.data)
+    if train_table.features != val_table.features:
+        raise ValueError(f"Feature mismatch train/val: {set(train_table.features) ^ set(val_table.features)}")
+    features = train_table.features
+    logger.info(f"train {train_table.frame.shape}, val {val_table.frame.shape}, {len(features)} features, "
+                f"loaded in {time.time() - started:.0f}s")
+
+    X, y, groups = train_table.X, train_table.y, train_table.groups
+    train_info = {"rows": len(y), "feeds": len(groups), "positives": int(y.sum())}
+    del train_table
+    val_frame = val_table.frame
+    runner = Runner(cfg, out, val_table.X, val_table.y, val_table.feed, [HOOKS.build(h) for h in cfg.hooks])
+    for hook in runner.hooks:
+        hook.before_run(runner)
+
+    model = MODELS.build(cfg.model)
+    fit_started = time.time()
+    model.fit(X, y, groups, features, runner)
+    del X
+    fit_seconds = time.time() - fit_started
+
+    pred = runner.best_pred
+    feeds, per_feed = ndcg_per_feed(runner.val_feed, pred, runner.val_y)
+    results = {
+        "experiment": exp.id, "hypothesis": exp.get("hypothesis"), "started": runner.started_at,
+        "finished": datetime.now().isoformat(timespec="seconds"),
+        "git": runner.git, "feature_version": cfg.data.feature_version, "train": train_info,
+        "best_step": runner.best["step"], "val": runner.best["metrics"], "slices": _slices(val_frame, per_feed, feeds),
+        "train_time_sec": round(fit_seconds), "n_features": len(features),
+    }
+    pred_frame = val_frame.select("feed_id", "item_id").with_columns(pl.Series("score", pred))
+    pred_frame.write_parquet(out / "val_pred.parquet")
+
+    baseline = exp.get("baseline")
+    if baseline:
+        base_path = run_dir(baseline) / "val_pred.parquet"
+        if base_path.exists():
+            joined = val_frame.select("feed_id", "item_id", "target").join(
+                pl.read_parquet(base_path).rename({"score": "base"}), on=["feed_id", "item_id"]
+            ).join(pred_frame, on=["feed_id", "item_id"])
+            results["vs_baseline"] = {"baseline": baseline, **paired_bootstrap(
+                joined["feed_id"].to_numpy(), joined["base"].to_numpy(), joined["score"].to_numpy(), joined["target"].to_numpy())}
+        else:
+            logger.warning(f"baseline {baseline}: no val_pred.parquet in {base_path.parent}")
+
+    model.save(out / "model")
+    if hasattr(model, "feature_importance"):
+        (out / "feature_importance.json").write_text(json.dumps(model.feature_importance(), indent=1))
+    readme = Path(cfg._path).parent / "README.md" if cfg.get("update_readme", True) else None
+    _save_results(out, results, readme)
+    for hook in runner.hooks:  # hooks may add info (e.g. results["mlflow"])
+        hook.after_run(runner, results)
+    _save_results(out, results, readme)
+    logger.info(f"RESULT {exp.id}: {results['val']} best_step={results['best_step']}")
+    logger.remove(sink)
+    return results
