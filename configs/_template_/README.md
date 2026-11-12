@@ -1,18 +1,23 @@
 ---
 id: {{id}}
+hypothesis: {{hypothesis}}     # from HYPOTHESES.md
 status: draft            # draft | running | done | failed | abandoned
 owner: {{owner}}
 created: {{date}}
 baseline: {{base}}
 decision: null           # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
+val_ndcg: null           # written by tools/train.py
+delta: null              # written by tools/train.py (vs baseline)
+delta_ci95: null         # written by tools/train.py
 ---
 
 # {{id}}
 
 ## Гипотеза
 
-Что проверяем и почему это должно сработать (наблюдение, EDA, статья).
+{{hypothesis}} — {{hypothesis_title}} (общее описание — в `HYPOTHESES.md`).
+Что именно проверяет этот эксперимент.
 
 ## Что меняется
 

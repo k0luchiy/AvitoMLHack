@@ -1,11 +1,15 @@
 ---
 id: E-20261113-lgb-hist-v1
+hypothesis: H-001     # from HYPOTHESES.md
 status: done
 owner: MonoBear123
 created: 2026-11-13
 baseline: null
 decision: accepted
 public_ndcg: null
+val_ndcg: 0.36781
+delta: null
+delta_ci95: null
 ---
 
 # E-20261113-lgb-hist-v1 — LightGBM на признаках истории (v1)
