@@ -1,0 +1,32 @@
+"""Score test with a trained experiment and write a validated submission.
+
+    python tools/predict.py configs/E-20261113-lgb-hist-v1/config.py
+    -> $AVITO_WORK_DIR/submissions/<experiment id>.parquet
+"""
+import argparse
+from pathlib import Path
+
+from avito_rank.core.config import load_config
+from avito_rank.core.paths import run_dir, work_dir
+from avito_rank.predictors import predict_split, write_submission
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("config")
+    parser.add_argument("--split", default="test", choices=["val", "test"])
+    parser.add_argument("--output", default=None)
+    args = parser.parse_args()
+    cfg = load_config(args.config)
+    scores = predict_split(run_dir(cfg.experiment.id) / "model", args.split, cfg.data)
+    if args.split == "val":
+        out = args.output or run_dir(cfg.experiment.id) / "val_pred_reloaded.parquet"
+        scores.write_parquet(out)
+    else:
+        out = args.output or work_dir() / "submissions" / f"{cfg.experiment.id}.parquet"
+        write_submission(scores, Path(out), seed=int(cfg.experiment.get("seed", 0)))
+    print(out)
+
+
+if __name__ == "__main__":
+    main()
