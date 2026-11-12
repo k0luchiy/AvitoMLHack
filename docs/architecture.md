@@ -1,0 +1,164 @@
+# Архитектура проекта
+
+**Статус:** черновик, 13 ноября 2026, ветка `feat/project-architecture`.
+
+## Принципы
+
+1. **Эксперимент = конфиг, а не код.** Вся логика живёт в `src/avito_rank/`, эксперимент — это папка
+   в `configs/` с описанием (`README.md`) и Python-конфигом, который наследует базовый и меняет только своё.
+2. **Тяжёлое считается один раз.** Признаки кандидатов кэшируются по версиям в `$AVITO_WORK_DIR`;
+   эксперименты читают кэш, а не сырые данные.
+3. **Одна метрика, один протокол.** Отбор модели — по точной официальной NDCG на полном val; сравнение
+   с базовым экспериментом — парный бутстреп по лентам (val всего 14 423 ленты, шум заметен).
+4. **В git только код, конфиги и маленькие отчёты.** Данные, кэш, модели, сабмиты — вне репозитория.
+
+## Структура
+
+```text
+AvitoMLHack/
+├── configs/                         эксперименты
+│   ├── _base_/                      общие базовые конфиги
+│   │   ├── data.py                  версия признаков, блоки, сэмплинг train, контекст ленты
+│   │   └── lgbm.py                  LightGBM lambdarank + хуки
+│   ├── _template_/                  шаблон README.md и config.py (tools/new_experiment.py)
+│   └── E-YYYYMMDD-slug/
+│       ├── README.md                гипотеза, изменения, критерий успеха, результаты (авто), решение
+│       └── config.py                наследует _base_ или другой эксперимент
+├── src/avito_rank/                  вся логика
+│   ├── core/                        конфиги (наследование, --set), реестры, пути
+│   ├── loaders/                     чтение сплитов, memmap-эмбеддинги с маскированием -1
+│   ├── features/                    блоки признаков, билдер кэша, контекст ленты, item-статистики, таблицы
+│   ├── models/                      интерфейс RankingModel, LightGBM (дальше: CatBoost, NN)
+│   ├── losses/                      ListMLE, listwise softmax, BCE (torch, extra `nn`)
+│   ├── metrics/                     NDCG как в calculate_metrics.py, парный бутстреп
+│   ├── hooks/                       logger, early stopping, MLflow (no-op без MLFLOW_TRACKING_URI)
+│   ├── predictors/                  скоринг сплита, запись и проверка сабмита
+│   ├── tracking/                    зеркалирование запусков в MLflow (живое и досылка)
+│   └── training/                    раннер: данные → модель + хуки → оценка → артефакты → README
+├── tools/                           CLI общего назначения
+│   ├── build_features.py            кэш признаков для сплита
+│   ├── build_item_stats.py          item-статистики только по train
+│   ├── train.py                     обучение эксперимента
+│   ├── predict.py                   сабмит на test (с проверкой)
+│   ├── validate_submission.py       проверка любого сабмита перед загрузкой
+│   ├── mlflow_sync.py               дослать в MLflow запуски, сделанные без сервера
+│   └── new_experiment.py            создать папку эксперимента из шаблона
+├── tests/                           метрика против эталона, маскирование, конфиги, сабмит, признаки, лоссы
+├── docs/  hack_docs/  research/     документация
+└── pyproject.toml, uv.lock          окружение (uv)
+```
+
+Вне git:
+
+```text
+$AVITO_DATA_DIR  (по умолчанию ../competition)   распакованный competition.zip
+$AVITO_WORK_DIR  (по умолчанию ../work)
+├── features/<version>/<split>/NNNN.parquet      кэш признаков, по шарду на исходный parquet
+├── item_stats/                                  train-only статистики объявлений
+├── runs/<experiment id>/                        config.json, train.log, history.jsonl, model/,
+│                                                val_pred.parquet, results.json, feature_importance.json
+└── submissions/<experiment id>.parquet          проверенные сабмиты
+```
+
+## Поток данных
+
+```text
+competition/<split>/impressions/*.parquet ─┐
+competition/<split>/item_embeddings ───────┤  tools/build_features.py (блоки, multiprocessing)
+                                           ▼
+             work/features/<version>/<split>/*.parquet   (одна строка = один кандидат)
+                                           │  features.load_table: контекст ленты → item-статистики
+                                           │  → сэмплинг негативов (только train)
+                                           ▼
+                    Table (X, y, группы)  →  models.*.fit(..., runner)  ← hooks
+                                           │  runner.evaluate: NDCG на полном val, лучший шаг
+                                           ▼
+        work/runs/<id>/  +  таблица результатов в configs/<id>/README.md
+                                           │  tools/predict.py
+                                           ▼
+                         work/submissions/<id>.parquet (проверен по sample_submission)
+```
+
+## Как работать
+
+```bash
+uv sync --extra dev                      # окружение; --extra nn для torch
+uv run pytest                            # тесты
+
+# признаки (версия неизменяема; новые блоки или изменения кода блока = новая версия)
+uv run python tools/build_features.py --split val
+uv run python tools/build_features.py --split test
+uv run python tools/build_features.py --split train --max-files 40 --workers 14
+
+# новый эксперимент от существующего
+uv run python tools/new_experiment.py lgb-item-stats --owner <ник> --base E-20261113-lgb-hist-v1
+# правим configs/E-.../config.py и README.md (гипотеза и критерий успеха — до запуска)
+
+uv run python tools/train.py configs/E-.../config.py          # результат пишется в README
+uv run python tools/train.py configs/E-.../config.py --set data.train_files=3 model.num_boost_round=200
+#   ^ смоук: отдельная папка <id>__smoke, README не трогается
+uv run python tools/predict.py configs/E-.../config.py        # сабмит в work/submissions/
+```
+
+## Расширение
+
+**Новый признак.** Класс в `src/avito_rank/features/blocks.py` (или отдельный модуль), наследник
+`FeatureBlock`, с `@FEATURES.register("name")`. `compute(ctx)` возвращает `{колонка: массив длины M}`.
+Общие тяжёлые величины (`ctx.sim` — косинус кандидат×история, `ctx.cand_unit`, `ctx.same_category`)
+считаются один раз на ленту. Затем новая версия в `configs/_base_/data.py` или в конфиге эксперимента
+и `tools/build_features.py --version vN --blocks ...`.
+
+**Новая модель.** Класс в `src/avito_rank/models/`, наследник `RankingModel`, с `@MODELS.register("name")`.
+`fit()` периодически вызывает `runner.evaluate(step, predict_fn)` и останавливается по `runner.should_stop`;
+`save()/load()` пишут `model.json` с `type` и списком признаков.
+
+**Новый хук.** Наследник `Hook` с `@HOOKS.register("name")`; подключается в `hooks = [...]` конфига.
+
+## MLflow
+
+Источник правды — папка запуска `$AVITO_WORK_DIR/runs/<id>/`; MLflow — её зеркало. Поэтому сервер
+можно поднять когда угодно: всё, что обучали до него, досылается тем же содержимым.
+
+```bash
+uv sync --extra dev --extra mlflow                     # клиент (mlflow-skinny + boto3 для S3/MinIO)
+export MLFLOW_TRACKING_URI=https://mlflow.example.com   # без переменной хук ничего не делает
+export MLFLOW_TRACKING_USERNAME=... MLFLOW_TRACKING_PASSWORD=...   # если на сервере auth
+# export MLFLOW_EXPERIMENT_NAME=avito-mlcup2026         # по умолчанию
+
+uv run python tools/train.py configs/E-.../config.py    # логирует во время обучения
+uv run python tools/mlflow_sync.py --dry-run            # что ещё не на сервере
+uv run python tools/mlflow_sync.py                      # дослать (смоук-запуски: --include-smoke)
+```
+
+| Что | Как называется |
+|---|---|
+| эксперимент MLflow | `avito-mlcup2026` |
+| запуск | `<experiment id>-<commit7>` |
+| теги | `experiment_id`, `hypothesis_id`, `owner`, `git_commit`, `git_branch`, `git_dirty`, `dataset_version`, `feature_version`, `cluster_job_id`, `baseline`, `smoke`, `run_uid` |
+| параметры | `model`, `learning_rate`, `depth`, `iterations`, `seed`, `feature_set` + весь `model.*` и `data.*` |
+| кривая обучения | `eval/ndcg`, `eval/ndcg_at_10`, `eval/ndcg_at_30` по шагам |
+| итог (лучший шаг) | `val_ndcg`, `val_ndcg_at_10`, `val_ndcg_at_30`, `best_step`, `train_time_sec`, `delta_vs_baseline` (+CI), `slice.<срез>.<корзина>` |
+| артефакты | `config.json`, `results.json`, `history.jsonl`, `train.log`, `feature_importance.json`, `uv.lock`, `experiment/README.md`, `model/` |
+
+Недоступный сервер не мешает обучению: проверка `/health` с таймаутом 5 с, предупреждение в логе,
+запуск остаётся локальным до `mlflow_sync.py`. Повторная синхронизация не дублирует запуски: на сервере
+ищется завершённый запуск с тем же `run_uid` (id эксперимента + время старта).
+
+## Проверенные факты о данных (13.11.2026)
+
+| Факт | Следствие |
+|---|---|
+| У событий истории **нет времени**, только порядок (0 — самое новое) | «возраст события», `decay_days` невозможны; давность = индекс |
+| Ни один кандидат не встречается в своей истории (0 из 14 423 лент val) | признаки «товар уже в истории» всегда нули — не делать |
+| В train сильный position bias: 6% позитивов на позициях 0–9, ~1% ниже | train ≠ распределение val/test; главный ориентир — val |
+| f1–f5 почти не коррелируют с `pos` (|r| ≤ 0.07) | это не скор прод-ранкера |
+| В train ранг `item_id` и `embedding_idx` внутри ленты коррелирует с `pos` (≈0.41); в val/test — нет | сырые ID и индексы эмбеддингов не признаки (исключены в `tabular.NON_FEATURES`) |
+| 65% кандидатов val встречались в train; ~33% пользователей val/test есть в train | item-статистики по train полезны, только holdout-схемой |
+| Одиночные сигналы на val: случайно 0.290, f1 0.328, dot/cos user↔item 0.342, max-cos к истории 0.345 | история — главный резерв |
+| Официальный бейзлайн: val 0.3533 → public 0.3461 | public ≈ val − 0.007 |
+
+## Что сознательно не сделано
+
+- Кластер, `job.yaml`, runner-роль и sync-скрипты: кластера нет; появится — добавим в `tools/`.
+- MLflow-сервер не развёрнут: клиентская часть готова (см. «MLflow»), проверена на локальном сервере.
+- Нейросеть: лоссы и интерфейс есть, модель и torch-датасет по лентам — следующий шаг.
