@@ -5,6 +5,7 @@ owner: {{owner}}
 created: {{date}}
 baseline: {{base}}
 decision: null           # accepted | rejected | inconclusive
+public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
 ---
 
 # {{id}}

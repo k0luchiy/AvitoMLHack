@@ -5,6 +5,7 @@ owner: k0luchiy
 created: 2026-11-13
 baseline: null
 decision: null
+public_ndcg: null
 ---
 
 # E-20261113-lgb-hist-v1 — LightGBM на признаках истории (v1)
