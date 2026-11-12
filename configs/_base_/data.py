@@ -10,6 +10,8 @@ data = dict(
     item_stats=False,        # join train-only item statistics
     item_stats_holdout_from=40,
     drop_features=[],
+    pos_feature=False,       # train: shown position as a feature; val/test: constant below (never real pos)
+    pos_inference_value=0,
 )
 
 evaluation = dict(monitor="ndcg")  # model selection on full val, official NDCG

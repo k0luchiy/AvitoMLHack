@@ -83,6 +83,14 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6) -> T
         parts = list(pool.map(lambda a: _load_shard(a[1], data_cfg, stats, neg, seed + a[0]), enumerate(files)))
     frame = pl.concat(parts, how="diagonal_relaxed").sort("feed_id", maintain_order=True)  # align by name
 
+    excluded = set(NON_FEATURES)
+    if data_cfg.get("pos_feature", False):
+        # Position debiasing: train learns the effect of the shown position from real `pos`;
+        # val/test never read `pos` (it is not there) and all candidates get one constant,
+        # so the ranking reflects relevance "as if shown at that position".
+        excluded.discard("pos")
+        if not is_train:
+            frame = frame.with_columns(pl.lit(data_cfg.get("pos_inference_value", 0), dtype=pl.Int16).alias("pos"))
     drop = set(data_cfg.get("drop_features", []))
-    features = sorted(c for c in frame.columns if c not in NON_FEATURES and c not in drop)
+    features = sorted(c for c in frame.columns if c not in excluded and c not in drop)
     return Table(frame, features)
