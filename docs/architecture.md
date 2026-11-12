@@ -16,6 +16,7 @@
 
 ```text
 AvitoMLHack/
+├── HYPOTHESES.md                    гипотезы; таблица статусов/результатов генерируется
 ├── configs/                         эксперименты
 │   ├── _base_/                      общие базовые конфиги
 │   │   ├── data.py                  версия признаков, блоки, сэмплинг train, контекст ленты
@@ -33,7 +34,7 @@ AvitoMLHack/
 │   ├── metrics/                     NDCG как в calculate_metrics.py, парный бутстреп
 │   ├── hooks/                       logger, early stopping, MLflow (no-op без MLFLOW_TRACKING_URI)
 │   ├── predictors/                  скоринг сплита, запись и проверка сабмита
-│   ├── tracking/                    зеркалирование запусков в MLflow (живое и досылка)
+│   ├── tracking/                    MLflow (живое и досылка), реестр гипотез (HYPOTHESES.md)
 │   └── training/                    раннер: данные → модель + хуки → оценка → артефакты → README
 ├── tools/                           CLI общего назначения
 │   ├── build_features.py            кэш признаков для сплита
@@ -42,6 +43,7 @@ AvitoMLHack/
 │   ├── predict.py                   сабмит на test (с проверкой)
 │   ├── validate_submission.py       проверка любого сабмита перед загрузкой
 │   ├── mlflow_sync.py               дослать в MLflow запуски, сделанные без сервера
+│   ├── hypotheses.py                пересобрать / проверить таблицу HYPOTHESES.md
 │   └── new_experiment.py            создать папку эксперимента из шаблона
 ├── tests/                           метрика против эталона, маскирование, конфиги, сабмит, признаки, лоссы
 ├── docs/  hack_docs/  research/     документация
@@ -90,8 +92,8 @@ uv run python tools/build_features.py --split val
 uv run python tools/build_features.py --split test
 uv run python tools/build_features.py --split train --max-files 40 --workers 14
 
-# новый эксперимент от существующего
-uv run python tools/new_experiment.py lgb-item-stats --owner <ник> --base E-20261113-lgb-hist-v1
+# гипотеза — раздел H-NNN в HYPOTHESES.md; эксперимент для неё от существующего
+uv run python tools/new_experiment.py lgb-item-stats --hypothesis H-003 --owner <ник> --base E-20261113-lgb-hist-v1
 # правим configs/E-.../config.py и README.md (гипотеза и критерий успеха — до запуска)
 
 uv run python tools/train.py configs/E-.../config.py          # результат пишется в README

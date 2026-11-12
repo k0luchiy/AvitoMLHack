@@ -22,6 +22,7 @@ from ..core.paths import REPO_ROOT, run_dir
 from ..core.registry import HOOKS, MODELS
 from ..features.tabular import load_table
 from ..metrics import ndcg_per_feed, ndcg_report, paired_bootstrap
+from ..tracking.hypotheses import update as update_hypotheses
 from .report import update_readme
 
 
@@ -79,6 +80,7 @@ def _save_results(out: Path, results: dict, readme: Path | None) -> None:
     (out / "results.json").write_text(json.dumps(results, indent=2, ensure_ascii=False) + "\n")
     if readme is not None:
         update_readme(readme, results, out)
+        update_hypotheses(REPO_ROOT)
 
 
 def train(cfg: Config) -> dict:

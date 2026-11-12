@@ -1,11 +1,15 @@
 ---
 id: E-20261113-lgb-pos-debias
+hypothesis: H-002     # from HYPOTHESES.md
 status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-13
 baseline: E-20261113-lgb-hist-v1
 decision: rejected       # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
+val_ndcg: 0.36300
+delta: -0.00481
+delta_ci95: [-0.00724, -0.00248]
 ---
 
 # E-20261113-lgb-pos-debias — дебайасинг позиции признаком

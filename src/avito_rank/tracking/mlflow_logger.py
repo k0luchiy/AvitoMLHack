@@ -90,7 +90,7 @@ def tags_for(cfg: dict, git: dict, uid: str) -> dict:
         "dataset_version": DATASET_VERSION, "feature_version": cfg["data"]["feature_version"],
         "cluster_job_id": os.environ.get("SLURM_JOB_ID", ""), "run_uid": uid,
         "baseline": exp.get("baseline") or "", "smoke": str(exp["id"].endswith("__smoke")).lower(),
-        "mlflow.note.content": exp.get("hypothesis") or "",
+        "mlflow.note.content": f"{exp.get('hypothesis') or ''}: see HYPOTHESES.md",
     }
 
 

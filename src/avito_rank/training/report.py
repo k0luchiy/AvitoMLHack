@@ -3,9 +3,12 @@
 <!-- results:start -->
 ...generated...
 <!-- results:end -->
-Everything outside the markers (hypothesis, conclusions) is written by people.
+and machine-readable numbers into its frontmatter (val_ndcg, delta, delta_ci95), which
+HYPOTHESES.md is built from. Everything else (hypothesis, conclusions) is written by people.
 """
 from pathlib import Path
+
+from ..core.frontmatter import set_frontmatter
 
 START, END = "<!-- results:start -->", "<!-- results:end -->"
 
@@ -45,4 +48,11 @@ def update_readme(readme: Path, results: dict, run_path: Path) -> None:
         return
     head, rest = text.split(START, 1)
     _, tail = rest.split(END, 1)
-    readme.write_text(f"{head}{START}\n{render(results, run_path)}\n{END}{tail}")
+    text = f"{head}{START}\n{render(results, run_path)}\n{END}{tail}"
+    base = results.get("vs_baseline")
+    text = set_frontmatter(text, {
+        "val_ndcg": results["val"]["ndcg"],
+        "delta": base["delta"] if base else None,
+        "delta_ci95": base["ci95"] if base else None,
+    })
+    readme.write_text(text)

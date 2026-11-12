@@ -2,7 +2,7 @@ _base_ = ["{{base_config}}"]
 
 experiment = dict(
     id="{{id}}",
-    hypothesis="",          # one line: what we expect and why
+    hypothesis="{{hypothesis}}",  # id from HYPOTHESES.md
     owner="{{owner}}",
     seed=42,
     baseline="{{base}}",    # experiment id to compare with (paired bootstrap on val)
