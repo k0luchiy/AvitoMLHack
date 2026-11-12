@@ -1,0 +1,47 @@
+# Шаблон config.yaml эксперимента.
+# Скопировать в experiments/E-<ID>-<slug>/config.yaml.
+# Все параметры, влияющие на результат, должны быть здесь, а не в коде.
+
+experiment: E-YYYYMMDD-slug-a1
+
+data:
+  version: avito-mlcup-2026-2026-10-28
+  train_split: train
+  val_split: val
+  max_train_feeds: 0        # 0 = без ограничения
+  max_val_feeds: 0
+
+features:
+  base: [f1, f2, f3, f4, f5, category_id]
+  embeddings:
+    use_user_item_dot: true
+    use_user_item_cosine: true
+    use_missing_flag: true
+  history:
+    enabled: false
+    max_events: 256
+    recent_k: [10, 30, 50]
+    decay_days: 30
+  feed_context:
+    enabled: false
+  popularity:
+    enabled: false
+  cooccurrence:
+    enabled: false
+
+model:
+  type: catboost             # catboost | lightgbm | mlp | transformer
+  params:
+    loss_function: YetiRank
+    learning_rate: 0.4
+    depth: 6
+    iterations: 2000
+    l2_leaf_reg: 5
+    random_seed: 42
+
+validation:
+  metric: ndcg
+  eval_at: [10, 30]
+  time_holdout_days: 1
+
+seed: 42

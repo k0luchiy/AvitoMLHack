@@ -32,6 +32,10 @@ runs/
 outputs/
 artifacts/
 logs/
+reports/
+mlruns/
+submissions/
+data/
 *.cbm
 *.pt
 *.pth

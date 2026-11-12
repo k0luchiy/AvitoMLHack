@@ -1,0 +1,28 @@
+# Шаблон job.yaml для кластера.
+# Скопировать в experiments/E-<ID>-<slug>/job.yaml.
+# Job НЕ пишет в git-рабочую директорию: результаты — в storage.
+
+experiment: E-YYYYMMDD-slug-a1
+backend: slurm              # slurm | kubernetes | other
+image: registry.example/avito-mlcup:YYYY-MM-DD
+
+command: >
+  python experiments/E-YYYYMMDD-slug-a1/code/train.py
+  --config experiments/E-YYYYMMDD-slug-a1/config.yaml
+
+resources:
+  gpu: 1
+  cpu: 8
+  ram_gb: 32
+  time: "04:00:00"
+
+env:
+  AVITO_DATA_DIR: /mnt/data/avito-mlcup-2026
+  MLFLOW_TRACKING_URI: https://mlflow.example.com
+  MLFLOW_EXPERIMENT_NAME: avito-mlcup2026
+
+outputs:
+  - s3://bucket/avito-mlcup2026/experiments/E-YYYYMMDD-slug-a1/
+
+# Не отправлять job повторно, если meta.yaml.cluster.job_id уже заполнен.
+# Idempotency key = experiment ID.

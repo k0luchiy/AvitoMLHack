@@ -1,0 +1,41 @@
+# Шаблон meta.yaml эксперимента.
+# Скопировать в experiments/E-<ID>-<slug>/meta.yaml и заполнить.
+# Не коммитить пустые значения как финальные: заполняй по мере работы.
+
+id: E-YYYYMMDD-slug-a1
+hypothesis: H-YYYYMMDD-slug
+title: Краткое название эксперимента
+owner: nickname
+branch: exp/E-YYYYMMDD-slug-a1
+status: draft              # draft | queued | running | succeeded | failed | analyzed | archived
+created: YYYY-MM-DDTHH:MM:SS+03:00
+
+git:
+  base_commit: null        # commit, от которого создана ветка
+  experiment_commit: null  # commit с кодом эксперимента
+  pr: null                 # номер PR
+
+data:
+  version: avito-mlcup-2026-2026-10-28
+  path_env: AVITO_DATA_DIR
+
+config: config.yaml
+job: job.yaml
+
+mlflow:
+  tracking_uri: null       # например, https://mlflow.example.com
+  experiment_name: avito-mlcup2026
+  run_id: null
+  model_uri: null
+
+cluster:
+  backend: null            # slurm | kubernetes | other
+  job_id: null
+  submitted_at: null
+  resources: {}            # {gpu: 1, cpu: 8, ram_gb: 32}
+
+metrics: {}                # val_ndcg, val_ndcg_at_10, val_ndcg_at_30, public_ndcg, ...
+artifacts: []              # [{name, uri, sha256, size}]
+
+conclusion: null           # краткий вывод
+next_steps: []             # что делать дальше
