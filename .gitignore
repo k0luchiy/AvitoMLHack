@@ -1,0 +1,45 @@
+# --- Local tooling / IDE ---
+.codegraph
+.omo/
+.idea/
+.vscode/
+.DS_Store
+*.swp
+*~
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# --- Competition data (large / downloadable, not versioned) ---
+hack_materials/dataset/competition/
+hack_materials/dataset/competition.zip
+hack_materials/dataset/*.part
+hack_materials/dataset/*.st
+hack_materials/dataset/*.log
+hack_materials/sample_submission/*.parquet
+
+# --- Model artifacts / runs ---
+runs/
+outputs/
+artifacts/
+logs/
+*.cbm
+*.pt
+*.pth
+*.onnx
+*.memmap
+*.npy
+*.npz
+
+# --- Temporary ---
+tmp/
+temp/

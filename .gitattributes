@@ -1,0 +1,9 @@
+* text=auto eol=lf
+
+*.pdf binary
+*.zip binary
+*.parquet binary
+*.memmap binary
+*.cbm binary
+*.pt binary
+*.onnx binary
