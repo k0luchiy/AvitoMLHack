@@ -1,7 +1,7 @@
 ---
 id: E-20261113-lgb-hist-v1
-status: draft
-owner: k0luchiy
+status: running
+owner: MonoBear123
 created: 2026-11-13
 baseline: null
 decision: null
