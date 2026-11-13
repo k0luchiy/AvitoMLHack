@@ -101,6 +101,9 @@ def train(cfg: Config) -> dict:
     if cfg.get("cv"):
         from .cv import train_cv
         return train_cv(cfg)
+    if cfg.get("blend"):
+        from .blend import train_blend
+        return train_blend(cfg)
     out, sink, seed = prepare_run(cfg)
     started = time.time()
 

@@ -1,6 +1,9 @@
 """Score test with a trained experiment and write a validated submission.
 
     python tools/predict.py configs/E-20261113-lgb-hist-v1/config.py
+
+Blend experiments (config key `blend`) combine the members' test_pred.parquet: run
+tools/predict.py for every member first.
     -> $AVITO_WORK_DIR/submissions/<experiment id>.parquet
        $AVITO_WORK_DIR/runs/<experiment id>/test_pred.parquet  (raw scores, for data.stack_from)
 """
@@ -10,6 +13,7 @@ from pathlib import Path
 from avito_rank.core.config import load_config
 from avito_rank.core.paths import run_dir, work_dir
 from avito_rank.predictors import predict_split, write_submission
+from avito_rank.training.blend import blend_scores
 
 
 def main():
@@ -19,7 +23,10 @@ def main():
     parser.add_argument("--output", default=None)
     args = parser.parse_args()
     cfg = load_config(args.config)
-    scores = predict_split(run_dir(cfg.experiment.id) / "model", args.split, cfg.data)
+    if cfg.get("blend"):  # members' {split}_pred.parquet (run tools/predict.py for each member first)
+        scores = blend_scores(args.split, cfg.blend)
+    else:
+        scores = predict_split(run_dir(cfg.experiment.id) / "model", args.split, cfg.data)
     if args.split == "val":
         out = args.output or run_dir(cfg.experiment.id) / "val_pred_reloaded.parquet"
         scores.write_parquet(out)
