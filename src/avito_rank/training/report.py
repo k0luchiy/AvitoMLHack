@@ -24,11 +24,18 @@ def render(results: dict, run_path: Path) -> str:
         f"| val NDCG | **{val['ndcg']:.5f}** |",
         f"| val NDCG@10 | {val['ndcg_at_10']:.5f} |",
         f"| val NDCG@30 | {val['ndcg_at_30']:.5f} |",
-        f"| лучший шаг | {results['best_step']} |",
-        f"| train: лент / строк | {results['train']['feeds']:,} / {results['train']['rows']:,} |",
-        f"| признаков | {results['n_features']} |",
-        f"| время обучения, с | {results['train_time_sec']} |",
     ]
+    train = results["train"]
+    if "members" in train:  # blend (training/blend.py): nothing trained
+        lines.append("| участники смеси (веса) | " + ", ".join(
+            f"`{m}` ({w:g})" for m, w in zip(train["members"], train["weights"])) + " |")
+    else:
+        lines += [
+            f"| лучший шаг | {results['best_step']} |",
+            f"| train: лент / строк | {train['feeds']:,} / {train['rows']:,} |",
+            f"| признаков | {results['n_features']} |",
+            f"| время обучения, с | {results['train_time_sec']} |",
+        ]
     if "vs_baseline" in results:
         b = results["vs_baseline"]
         lines.append(f"| Δ к `{b['baseline']}` (95% CI) | {b['delta']:+.5f} [{b['ci95'][0]:+.5f}, {b['ci95'][1]:+.5f}] |")

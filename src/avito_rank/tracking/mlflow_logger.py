@@ -105,8 +105,8 @@ def final_metrics(results: dict) -> dict:
     out = {f"val_{k}": v for k, v in results["val"].items()}
     out.update({
         "train_time_sec": results["train_time_sec"], "best_step": results["best_step"],
-        "n_features": results["n_features"], "train_feeds": results["train"]["feeds"],
-        "train_rows": results["train"]["rows"],
+        "n_features": results["n_features"], "train_feeds": results["train"].get("feeds", 0),
+        "train_rows": results["train"].get("rows", 0),
     })
     if "vs_baseline" in results:
         b = results["vs_baseline"]
