@@ -1,15 +1,15 @@
 ---
 id: E-20261113-lgb-category-numeric
 hypothesis: H-004     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-13
 baseline: E-20261113-lgb-item-stats
-decision: null           # accepted | rejected | inconclusive
+decision: rejected       # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.36927        # written by tools/train.py
+delta: -0.00226          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00424, -0.00032] # written by tools/train.py
 ---
 
 # E-20261113-lgb-category-numeric — `category_id` числом, без категориальных сплитов
@@ -38,9 +38,38 @@ H-004 — `category_id` как категориальный признак пе�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-13T15:33:39, commit `f7fc93a`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261113-lgb-category-numeric`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.36927** |
+| val NDCG@10 | 0.24238 |
+| val NDCG@30 | 0.31067 |
+| лучший шаг | 200 |
+| train: лент / строк | 251,726 / 7,948,174 |
+| признаков | 127 |
+| время обучения, с | 429 |
+| Δ к `E-20261113-lgb-item-stats` (95% CI) | -0.00226 [-0.00424, -0.00032] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5672 (2693), 21-50: 0.4063 (3286), 51-100: 0.3285 (3138), 101-300: 0.2699 (5306)
+- history: 0: 0.3758 (194), 1-63: 0.3892 (1760), 64-255: 0.3705 (8293), 256: 0.3580 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Отклонено.** val NDCG 0.3693 — хуже `E-20261113-lgb-item-stats` на 0.0023 (95% CI [−0.0042, −0.0003]):
+CI целиком ниже 0 и Δ < −0.001.
+
+- Без категориальных сплитов `category_id` почти перестаёт использоваться (1.8% gain против 15%), его место
+  делят признаки f1–f5 и истории; лучший шаг 200 против 300.
+- Проседают все срезы, сильнее всего — ленты без истории (0.376 против 0.386) и длинные ленты 101–300.
+- Значит, вклад категории в модели на train — не только артефакт порядка показа: категориальные сплиты
+  переносят на val реальные различия между категориями. Для моделей на train оставляем `category_id`
+  категориальным. (На val-моделях `E-20261113-lgb-val-cv*` он, по-видимому, переобучается — там ~11 тыс. лент;
+  отдельный вопрос, если к ним вернёмся.)
+- Ресурсы: ~9 мин, пик памяти 13.5 ГБ.
+
+H-004 по этому варианту отклонена; вариант «со сглаживанием» (`cat_smooth`, `min_data_per_group`) — если
+понадобится снизить риск на private, ожидаемо ~0 на val.
