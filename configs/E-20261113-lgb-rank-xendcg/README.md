@@ -1,15 +1,15 @@
 ---
 id: E-20261113-lgb-rank-xendcg
 hypothesis: H-017     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-13
 baseline: E-20261113-lgb-item-stats
-decision: null           # accepted | rejected | inconclusive
+decision: inconclusive   # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.36957        # written by tools/train.py
+delta: -0.00195          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00387, 0.00026] # written by tools/train.py
 ---
 
 # E-20261113-lgb-rank-xendcg — RankXENDCG вместо LambdaRank
@@ -41,9 +41,34 @@ listwise-функция потерь (кросс-энтропия к распр�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-13T19:10:23, commit `7f6c0d0`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261113-lgb-rank-xendcg`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.36957** |
+| val NDCG@10 | 0.24189 |
+| val NDCG@30 | 0.31114 |
+| лучший шаг | 300 |
+| train: лент / строк | 251,726 / 7,948,174 |
+| признаков | 127 |
+| время обучения, с | 373 |
+| Δ к `E-20261113-lgb-item-stats` (95% CI) | -0.00195 [-0.00387, +0.00026] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5745 (2693), 21-50: 0.4034 (3286), 51-100: 0.3262 (3138), 101-300: 0.2703 (5306)
+- history: 0: 0.3750 (194), 1-63: 0.3834 (1760), 64-255: 0.3703 (8293), 256: 0.3619 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Неоднозначно, с уклоном в минус.** val NDCG 0.3696 против 0.3715 у `E-20261113-lgb-item-stats`:
+Δ −0.0020, 95% CI [−0.0039, +0.0003]. CI едва задевает 0, поэтому формально не «отклонено», но выигрыша нет —
+LambdaRank остаётся функцией потерь по умолчанию; повтор со вторым seed не нужен (он предусмотрен только после выигрыша).
+
+- По срезам RankXENDCG лучше на коротких лентах (5–20 кандидатов: 0.5745 против 0.5697) и хуже на длинных
+  (101–300: 0.2703 против 0.2714, 21–50: 0.4034 против 0.4111) — ошибки у двух функций потерь различаются,
+  так что смесь не исключена, но её проверять отдельным экспериментом с заранее фиксированными равными весами
+  внутрилентовых рангов (см. H-017 в `HYPOTHESES.md`).
+- Кривая: 0.3663 (100) → 0.3696 (300) → плато до 500, дальше медленно вниз; лучший шаг 300, как у LambdaRank.
+- Ресурсы: 6 мин обучения (быстрее LambdaRank), пик памяти 13.7 ГБ (до экономной загрузки, PR #17).
