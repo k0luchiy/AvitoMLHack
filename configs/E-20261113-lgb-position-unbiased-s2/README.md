@@ -1,15 +1,15 @@
 ---
 id: E-20261113-lgb-position-unbiased-s2
 hypothesis: H-019     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-13
 baseline: E-20261113-lgb-item-stats
-decision: null           # accepted | rejected | inconclusive
+decision: inconclusive     # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.37304        # written by tools/train.py
+delta: 0.00152           # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00034, 0.00347] # written by tools/train.py
 ---
 
 # E-20261113-lgb-position-unbiased-s2
@@ -35,9 +35,31 @@ H-019 подтверждается, если и здесь Δ к item-stats > 0 
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-13T23:17:29, commit `3bc94ec`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261113-lgb-position-unbiased-s2`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37304** |
+| val NDCG@10 | 0.24693 |
+| val NDCG@30 | 0.31508 |
+| лучший шаг | 400 |
+| train: лент / строк | 251,726 / 7,948,174 |
+| признаков | 127 |
+| время обучения, с | 592 |
+| Δ к `E-20261113-lgb-item-stats` (95% CI) | +0.00152 [-0.00034, +0.00347] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5740 (2693), 21-50: 0.4118 (3286), 51-100: 0.3323 (3138), 101-300: 0.2711 (5306)
+- history: 0: 0.3706 (194), 1-63: 0.3902 (1760), 64-255: 0.3752 (8293), 256: 0.3615 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+- Seed 7: val NDCG **0.37304**, Δ к item-stats **+0.00152** [−0.00034, +0.00347]; лучший шаг 400 (у seed 42 — 300).
+- Оба seed дают прирост одного знака (+0.0012 и +0.0015), но порог +0.002 при CI > 0 не достигнут ни разу →
+  **inconclusive**. Сравнение с item-stats частично смешано с seed baseline (42); честный ответ дала бы пара
+  item-stats seed 7 — это H-018 (б).
+- Срезы как у родителя: прирост в коротких лентах 5–20 (0.5740), длинные 101–300 без изменений (0.2711).
+- Unbiased LambdaRank как одиночная модель — небольшой устойчивый плюс; основная ценность — как участник смеси.
+  Дальше: смесь H-018 с обоими seed position-unbiased отдельным экспериментом.
