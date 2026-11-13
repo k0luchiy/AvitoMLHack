@@ -92,3 +92,13 @@ def test_train_blend_writes_a_regular_run(work):
     expected = ndcg(val["feed_id"].to_numpy(), blend_scores("val", cfg.blend)["score"].to_numpy(), val["target"].to_numpy())
     assert results["val"]["ndcg"] == pytest.approx(expected)
     assert results["train"]["members"] == ["E-a", "E-b"] and "vs_baseline" in results
+
+
+def test_blend_report_lists_members_instead_of_train_size(tmp_path):
+    from avito_rank.training.report import render
+    results = {"experiment": "E-blend", "finished": "2026-11-13T00:00:00", "git": {"commit": "abc", "dirty": False},
+               "val": {"ndcg": 0.5, "ndcg_at_10": 0.4, "ndcg_at_30": 0.45}, "best_step": 0, "n_features": 2,
+               "train_time_sec": 1, "train": {"members": ["E-a", "E-b"], "weights": [0.5, 0.5]},
+               "slices": {}}
+    text = render(results, tmp_path)
+    assert "`E-a` (0.5), `E-b` (0.5)" in text and "лент / строк" not in text
