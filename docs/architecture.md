@@ -56,7 +56,7 @@ AvitoMLHack/
 $AVITO_DATA_DIR  (по умолчанию ../competition)   распакованный competition.zip
 $AVITO_WORK_DIR  (по умолчанию ../work)
 ├── features/<version>/<split>/NNNN.parquet      кэш признаков, по шарду на исходный parquet
-├── item_stats/                                  train-only статистики объявлений
+├── item_stats/                                  train-only статистики объявлений (until_<дата>, full)
 ├── runs/<experiment id>/                        config.json, train.log, history.jsonl, model/,
 │                                                val_pred.parquet, results.json, feature_importance.json
 └── submissions/<experiment id>.parquet          проверенные сабмиты
@@ -156,6 +156,9 @@ uv run python tools/mlflow_sync.py                      # дослать (смо
 | f1–f5 почти не коррелируют с `pos` (|r| ≤ 0.07) | это не скор прод-ранкера |
 | В train ранг `item_id` и `embedding_idx` внутри ленты коррелирует с `pos` (≈0.41); в val/test — нет | сырые ID и индексы эмбеддингов не признаки (исключены в `tabular.NON_FEATURES`) |
 | 65% кандидатов val встречались в train; ~33% пользователей val/test есть в train | item-статистики по train полезны, только holdout-схемой |
+| Даты (МСК): train 06–14.09 и 17–19.09 (15–16.09 почти пусто), val 22 и 24.09, test 26–29.09 | train → val/test — сдвиг во времени на 2–10 дней |
+| Покрытие кандидатов статистиками по train: holdout по шардам — 93% у строк train; val 65%, test 54% | holdout по шардам переоценивает статистики; holdout по времени (строки с 17.09, статистики до 15.09) — 61%, как у val |
+| CTR в train падает с позицией монотонно: 7.8% (0–4), 3.6% (10–19), 1.6% (50–99), 1.0% (200+); новые объявления прод-ранкер ставит выше | признаки, связанные со скором прод-ранкера, в train учатся со смещением: `it_n` на строках train хуже случайного, на val — лучше |
 | Одиночные сигналы на val: случайно 0.290, f1 0.328, dot/cos user↔item 0.342, max-cos к истории 0.345 | история — главный резерв |
 | Официальный бейзлайн: val 0.3533 → public 0.3461 | public ≈ val − 0.007 |
 

@@ -7,8 +7,10 @@ data = dict(
     neg_per_feed=40,         # train only: keep all positives + up to N random negatives per feed
     context=True,            # in-feed rank / deviation features
     context_columns=None,    # None = avito_rank.features.context.DEFAULT_COLUMNS
-    item_stats=False,        # join train-only item statistics
-    item_stats_holdout_from=40,
+    train_from=None,         # train only: keep feeds from this MSK date ("2026-09-17"), whole feeds
+    train_until=None,        # train only: keep feeds before this MSK date
+    item_stats=False,        # join train-only item statistics (tools/build_item_stats.py)
+    item_stats_until="2026-09-15",  # train rows see stats of feeds before it; needs train_from >= it
     drop_features=[],
     pos_feature=False,       # train: shown position as a feature; val/test: constant below (never real pos)
     pos_inference_value=0,
