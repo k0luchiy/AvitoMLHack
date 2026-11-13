@@ -1,15 +1,15 @@
 ---
 id: E-20261114-nn-history
 hypothesis: H-006     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-14
 baseline: E-20261113-lgb-item-stats
-decision: null           # accepted | rejected | inconclusive
+decision: inconclusive     # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.36217        # written by tools/train.py
+delta: -0.00935          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.01218, -0.00659] # written by tools/train.py
 ---
 
 # E-20261114-nn-history
@@ -42,9 +42,33 @@ H-006 — Нейросеть «история + кандидаты» (транс
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-14T00:56:38, commit `74cd0de`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261114-nn-history`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.36217** |
+| val NDCG@10 | 0.23280 |
+| val NDCG@30 | 0.30275 |
+| лучший шаг | 36000 |
+| train: лент / строк | 2,944,000 / 230,584,201 |
+| признаков | 12 |
+| время обучения, с | 1880 |
+| Δ к `E-20261113-lgb-item-stats` (95% CI) | -0.00935 [-0.01218, -0.00659] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5634 (2693), 21-50: 0.4008 (3286), 51-100: 0.3207 (3138), 101-300: 0.2606 (5306)
+- history: 0: 0.3458 (194), 1-63: 0.3691 (1760), 64-255: 0.3651 (8293), 256: 0.3542 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+- Нейросеть на сырых данных: val NDCG **0.36217** (лучший шаг 36 000 из 46 000, ранняя остановка; ~2.3M лент,
+  ~0.75 прохода по train, ~30 мин на RTX 4050) → по критерию (0.355–0.365) **inconclusive**: выше официального
+  бейзлайна (0.3533), но на 0.009 ниже item-stats.
+- Кривая выходит на плато: 0.3609 на шаге 24 000 → 0.3622 на 36 000; больше шагов той же модели почти ничего не дадут.
+- Ранговая корреляция скоров внутри ленты с item-stats 0.928 (у more-feeds — 0.974): ошибки сети заметно отличаются
+  от бустинга. Но в смеси с равными весами (`E-20261114-blend-3-nn`) добавка к трёхмодельной смеси +0.0005,
+  CI через 0 — одиночная сеть слишком слабая, чтобы её разнообразие окупилось.
+- Если продолжать H-006: (1) item-статистики (и/или признаки бустинга) на вход сети — главный разрыв с бустингом;
+  (2) больше ёмкость и 2–3 прохода. Без (1) вкладываться дальше не стоит.
