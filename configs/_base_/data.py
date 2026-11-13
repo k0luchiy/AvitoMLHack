@@ -6,6 +6,7 @@ data = dict(
     extra_feature_versions=[],  # caches built with only new blocks, joined by (feed_id, item_id); v1 stays as is
     train_files=40,          # train shards used for fitting (each ~6.1k feeds, random in time)
     neg_per_feed=40,         # train only: keep all positives + up to N random negatives per feed
+    neg_viewed_margin=None,  # train only: negatives only with pos <= last click pos + margin (None = whole feed)
     context=True,            # in-feed rank / deviation features
     context_columns=None,    # None = avito_rank.features.context.DEFAULT_COLUMNS
     train_from=None,         # train only: keep feeds from this MSK date ("2026-09-17"), whole feeds

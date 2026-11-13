@@ -114,6 +114,12 @@ def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, s
         frame = frame.join(stacked, on=["feed_id", "item_id"], how="left", maintain_order="left")
     if data_cfg.get("context", True):
         frame = add_context(frame, data_cfg.get("context_columns"))
+    viewed = data_cfg.get("neg_viewed_margin")
+    if neg_per_feed and viewed is not None:
+        # Negatives only from the part of the feed the user likely saw: shown position (train `pos`)
+        # at most `viewed` below the last click. `pos` only selects rows, it is not a feature.
+        last_click = pl.when(pl.col("target") == 1).then(pl.col("pos")).max().over("feed_id")
+        frame = frame.filter((pl.col("target") == 1) | (pl.col("pos") <= last_click + viewed))
     if neg_per_feed:
         noise = pl.Series("_r", np.random.default_rng(seed).random(len(frame)), dtype=pl.Float32)
         frame = frame.with_columns(noise).filter(
