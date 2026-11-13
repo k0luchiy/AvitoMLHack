@@ -1,15 +1,15 @@
 ---
 id: E-20261113-lgb-regularized
 hypothesis: H-010     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-13
 baseline: E-20261113-lgb-item-stats
-decision: null           # accepted | rejected | inconclusive
+decision: inconclusive   # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.37118        # written by tools/train.py
+delta: -0.00034          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00195, 0.0016] # written by tools/train.py
 ---
 
 # E-20261113-lgb-regularized — сильнее регуляризация LightGBM
@@ -42,9 +42,28 @@ H-010 — Сильнее регуляризация (меньший lr, боль
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-13T14:35:27, commit `2cd2256`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261113-lgb-regularized`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37118** |
+| val NDCG@10 | 0.24506 |
+| val NDCG@30 | 0.31376 |
+| лучший шаг | 700 |
+| train: лент / строк | 251,726 / 7,948,174 |
+| признаков | 127 |
+| время обучения, с | 582 |
+| Δ к `E-20261113-lgb-item-stats` (95% CI) | -0.00034 [-0.00195, +0.00160] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5721 (2693), 21-50: 0.4102 (3286), 51-100: 0.3281 (3138), 101-300: 0.2705 (5306)
+- history: 0: 0.3744 (194), 1-63: 0.3897 (1760), 64-255: 0.3728 (8293), 256: 0.3601 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Неоднозначно.** val NDCG 0.3712 против 0.3715 у `E-20261113-lgb-item-stats`: Δ −0.0003, 95% CI [−0.0020, +0.0016].
+Прироста нет: более грубая модель лишь сдвигает лучший шаг (700 вместо 300) и приходит к тому же уровню.
+Плато к 300 деревьям — не переобучение, которое лечится регуляризацией; ограничение — в данных и признаках.
+Разбирать ручки по одной смысла нет.
