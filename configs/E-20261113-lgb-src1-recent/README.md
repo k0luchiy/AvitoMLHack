@@ -1,15 +1,15 @@
 ---
 id: E-20261113-lgb-src1-recent
 hypothesis: H-014     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-13
 baseline: E-20261113-lgb-item-stats
-decision: null           # accepted | rejected | inconclusive
+decision: inconclusive   # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.37163        # written by tools/train.py
+delta: 0.00011           # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00201, 0.00228] # written by tools/train.py
 ---
 
 # E-20261113-lgb-src1-recent — краткосрочный интерес внутри источника 1
@@ -44,9 +44,38 @@ H-014 — Краткосрочный интерес внутри сильног�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-13T19:25:29, commit `79ddf5c`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261113-lgb-src1-recent`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37163** |
+| val NDCG@10 | 0.24511 |
+| val NDCG@30 | 0.31394 |
+| лучший шаг | 300 |
+| train: лент / строк | 251,726 / 7,948,174 |
+| признаков | 139 |
+| время обучения, с | 553 |
+| Δ к `E-20261113-lgb-item-stats` (95% CI) | +0.00011 [-0.00201, +0.00228] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5723 (2693), 21-50: 0.4084 (3286), 51-100: 0.3311 (3138), 101-300: 0.2710 (5306)
+- history: 0: 0.3659 (194), 1-63: 0.3887 (1760), 64-255: 0.3739 (8293), 256: 0.3603 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Неоднозначно: прироста нет.** val NDCG 0.3716 против 0.3715 у `E-20261113-lgb-item-stats`:
+Δ +0.0001, 95% CI [−0.0020, +0.0023]. Критерий (≥ +0.0015, нижняя граница CI > 0) не выполнен.
+
+- Блок используется (12 колонок `s1_*` — ~6% gain, больше всего `s1_cent16_dm` и `s1_mean4` по 1.2%), но в основном
+  перераспределяет вес с уже имевшихся признаков: `h_max_s1` упал с 3.5% до 2.3%. Сильный одиночный сигнал
+  (`s1_max16` 0.3453 против `h_max_s1` 0.3424 на val) модель и так восстанавливала из `h_max_s1`, `h_max8`,
+  `h_max_t*` и контекста — новой информации о краткосрочном интересе в окнах источника 1 почти нет.
+- Срезы: +0.002…0.003 на коротких лентах (5–20) и ленты 51–100, −0.003 на 21–50; без истории 0.366 против 0.386
+  (194 ленты, шум). Кривая и лучший шаг (300) — как у baseline.
+- Ресурсы: 9 мин обучения, пик памяти 13.7 ГБ (экономная загрузка, +12 колонок).
+
+Последующие абляции из H-014 (источники 0/2, условие по категории) не запускаем: первый, самый сильный по
+диагностике вариант не дал прироста. Остаётся проверить, не сыграет ли блок вместе с другими новыми
+признаками, — только если H-013 даст выигрыш.
