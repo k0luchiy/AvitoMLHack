@@ -1,15 +1,15 @@
 ---
 id: E-20261113-lgb-val-cv-stack
 hypothesis: H-005     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-13
 baseline: E-20261113-lgb-hist-v1
-decision: null           # accepted | rejected | inconclusive
+decision: rejected       # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.36343        # written by tools/train.py
+delta: -0.00438          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00678, -0.00213] # written by tools/train.py
 ---
 
 # E-20261113-lgb-val-cv-stack — стекинг: скор модели на train + доучивание на val (CV)
@@ -43,9 +43,39 @@ H-005 — Обучение и на val (кросс-валидация по ле�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-13T14:09:00, commit `f812545`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261113-lgb-val-cv-stack`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.36343** |
+| val NDCG@10 | 0.23389 |
+| val NDCG@30 | 0.30391 |
+| лучший шаг | 200 |
+| train: лент / строк | 14,423 / 1,389,971 |
+| признаков | 116 |
+| время обучения, с | 1074 |
+| Δ к `E-20261113-lgb-hist-v1` (95% CI) | -0.00438 [-0.00678, -0.00213] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5661 (2693), 21-50: 0.3997 (3286), 51-100: 0.3233 (3138), 101-300: 0.2619 (5306)
+- history: 0: 0.3484 (194), 1-63: 0.3747 (1760), 64-255: 0.3650 (8293), 256: 0.3562 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Отклонено.** OOF val NDCG 0.3634 — хуже `E-20261113-lgb-hist-v1` на 0.0044 (95% CI [−0.0068, −0.0021]),
+то есть хуже собственного входного признака: один скор `hist-v1` даёт 0.3678.
+
+- OOF-кривая плоская: 0.3606 (25 деревьев) → 0.3633 (175–225) → 0.3630 (325). Модель на val так и не догоняет
+  скор, который ей дан, — каждое дерево добавляет больше шума с 11.5 тыс. лент фолда, чем сигнала.
+- Главные признаки: `category_id` 16.8%, скор `hist-v1` 15.8% (+10.2% отклонение от среднего по ленте, +2.7% ранг).
+  `category_id` как категориальный признак с 53 значениями на малых данных переобучается: тот же топ-1 и у
+  `E-20261113-lgb-val-cv` (17%).
+- Смешивание рангов OOF-модели с `hist-v1` (анализ после запуска) прироста не даёт ни при каком весе: 0.3678 (w=0),
+  0.3677 (0.1), 0.3665 (0.2), 0.3597 (0.5).
+- Ресурсы: 18 мин, пик памяти 3.5 ГБ.
+
+Итог по H-005 на сейчас: метки val ни сами по себе, ни поверх модели на train не помогают при таком бюджете
+лент. Оставшиеся варианты (train + val в каждом фолде; бустинг от `init_score` = скор модели на train;
+`category_id` без категориальных сплитов) стоят дорого и ожидаемо дают ≤ +0.001 — отложены.
