@@ -104,9 +104,9 @@ def train(cfg: Config) -> dict:
     out, sink, seed = prepare_run(cfg)
     started = time.time()
 
-    # Peak memory: the train frame and its matrix coexist only briefly; the frame is
-    # released before val is loaded (train X alone is ~3.5 GB for 40 shards).
-    train_table = load_table("train", cfg.data, seed=seed)
+    # Peak memory: the train matrix is built shard by shard (lean load), so the feature frame
+    # and the matrix never coexist; val is loaded after the train frame is released.
+    train_table = load_table("train", cfg.data, seed=seed, lean=True)
     features = train_table.features
     train_shape = train_table.frame.shape
     X, y, groups = train_table.X, train_table.y, train_table.groups

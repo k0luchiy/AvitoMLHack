@@ -1,9 +1,12 @@
 """Load cached per-candidate features into a training/eval table.
 
-Order of operations per shard: read cache -> train date window (whole feeds) -> item
-stats and stacked scores join -> in-feed context features (on the FULL feed) -> optional negative sampling
+Order of operations per shard: read cache (+ extra feature versions joined by key) -> train
+date window (whole feeds) -> item stats and stacked scores join -> in-feed context features (on the FULL feed) -> optional negative sampling
 (train only). Sampling after context features keeps ranks/means identical to what
 val/test see; stats are joined first so they can be context columns too.
+
+`lean=True` (train) builds the float32 matrix shard by shard and keeps only keys and labels
+in the frame, so the full feature frame and the matrix never coexist (peak memory).
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -26,10 +29,13 @@ NON_FEATURES = set(KEYS + LABELS + ["item_id__embedding_idx"])
 class Table:
     frame: pl.DataFrame
     features: list[str]
+    matrix: np.ndarray | None = None  # prebuilt X (lean load); feature columns are then not in `frame`
 
     @property
     def X(self) -> np.ndarray:
         """Float32 matrix built in a single allocation (no extra copy: train X is several GB)."""
+        if self.matrix is not None:
+            return self.matrix
         return self.frame.select(pl.col(self.features).cast(pl.Float32)).to_numpy().astype(np.float32, copy=False)
 
     @property
@@ -77,9 +83,28 @@ def stacked_scores(split: str, experiments: list[str]) -> pl.DataFrame | None:
     return frame
 
 
+def _join_extra_versions(frame: pl.DataFrame, path, extra_dirs: list) -> pl.DataFrame:
+    """Columns of extra feature versions (caches built with only new blocks, same raw shards),
+    joined by (feed_id, item_id); columns already present are taken from the main version."""
+    for folder in extra_dirs:
+        extra_path = folder / path.name
+        if not extra_path.exists():
+            raise FileNotFoundError(f"{extra_path}: build that feature version for this split (tools/build_features.py)")
+        extra = pl.read_parquet(extra_path)
+        if extra.height != frame.height:
+            raise ValueError(f"{extra_path}: {extra.height} rows, main cache has {frame.height}")
+        new = [c for c in extra.columns if c not in frame.columns]
+        frame = frame.join(extra.select("feed_id", "item_id", *new), on=["feed_id", "item_id"], how="left",
+                           maintain_order="left")
+    return frame
+
+
 def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, seed: int,
-                dates: pl.Expr | None = None, stacked: pl.DataFrame | None = None) -> pl.DataFrame:
+                dates: pl.Expr | None = None, stacked: pl.DataFrame | None = None,
+                extra_dirs: list | None = None) -> pl.DataFrame:
     frame = pl.read_parquet(path)
+    if extra_dirs:
+        frame = _join_extra_versions(frame, path, extra_dirs)
     if dates is not None:
         frame = frame.filter(dates)
     if stats is not None:
@@ -97,7 +122,34 @@ def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, s
     return frame
 
 
-def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6) -> Table:
+def _features(columns: list[str], data_cfg: dict) -> list[str]:
+    excluded = set(NON_FEATURES)
+    if data_cfg.get("pos_feature", False):
+        excluded.discard("pos")
+    drop = set(data_cfg.get("drop_features", []))
+    return sorted(c for c in columns if c not in excluded and c not in drop)
+
+
+def _lean(parts: list[pl.DataFrame], features: list[str]) -> tuple[pl.DataFrame, np.ndarray]:
+    """Same rows and order as concat(parts).sort("feed_id", maintain_order=True), but the matrix
+    is filled shard by shard and each shard's feature columns are released right after."""
+    feed = np.concatenate([part["feed_id"].to_numpy() for part in parts])
+    order = np.argsort(feed, kind="stable")
+    target_row = np.empty_like(order)
+    target_row[order] = np.arange(len(order))
+    matrix = np.empty((len(feed), len(features)), np.float32)
+    keep = [c for c in parts[0].columns if c not in features or c in KEYS + LABELS]
+    offset = 0
+    for i, part in enumerate(parts):
+        n = part.height
+        matrix[target_row[offset:offset + n]] = part.select(pl.col(features).cast(pl.Float32)).to_numpy()
+        parts[i] = part.select(keep)
+        offset += n
+    frame = pl.concat(parts, how="diagonal_relaxed").sort("feed_id", maintain_order=True)
+    return frame, matrix
+
+
+def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean: bool = False) -> Table:
     is_train = split == "train"
     stacked = stacked_scores(split, list(data_cfg.get("stack_from") or []))
     folder = feature_dir(data_cfg["feature_version"], split)
@@ -106,6 +158,7 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6) -> T
         files = files[: data_cfg["train_files"]]
     if not files:
         raise FileNotFoundError(f"No cached features in {folder}: run tools/build_features.py")
+    extra_dirs = [feature_dir(v, split) for v in data_cfg.get("extra_feature_versions") or []]
 
     stats = None
     if data_cfg.get("item_stats"):
@@ -118,18 +171,23 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6) -> T
     neg = data_cfg.get("neg_per_feed", 0) if is_train else 0
     dates = _date_filter(data_cfg) if is_train else None
     with ThreadPoolExecutor(threads) as pool:
-        parts = list(pool.map(lambda a: _load_shard(a[1], data_cfg, stats, neg, seed + a[0], dates, stacked),
-                              enumerate(files)))
-    frame = pl.concat(parts, how="diagonal_relaxed").sort("feed_id", maintain_order=True)  # align by name
+        parts = list(pool.map(
+            lambda a: _load_shard(a[1], data_cfg, stats, neg, seed + a[0], dates, stacked, extra_dirs), enumerate(files)))
 
-    excluded = set(NON_FEATURES)
-    if data_cfg.get("pos_feature", False):
+    if not is_train and data_cfg.get("pos_feature", False):
         # Position debiasing: train learns the effect of the shown position from real `pos`;
         # val/test never read `pos` (it is not there) and all candidates get one constant,
         # so the ranking reflects relevance "as if shown at that position".
-        excluded.discard("pos")
-        if not is_train:
-            frame = frame.with_columns(pl.lit(data_cfg.get("pos_inference_value", 0), dtype=pl.Int16).alias("pos"))
-    drop = set(data_cfg.get("drop_features", []))
-    features = sorted(c for c in frame.columns if c not in excluded and c not in drop)
+        value = data_cfg.get("pos_inference_value", 0)
+        parts = [part.with_columns(pl.lit(value, dtype=pl.Int16).alias("pos")) for part in parts]
+    columns = list(dict.fromkeys(c for part in parts for c in part.columns))
+    features = _features(columns, data_cfg)
+    if lean:
+        # Shards built by different builder versions may order columns differently: only the set matters,
+        # columns are selected by name.
+        if any(set(part.columns) != set(parts[0].columns) for part in parts):
+            raise ValueError("lean load needs the same columns in every shard")
+        frame, matrix = _lean(parts, features)
+        return Table(frame, features, matrix)
+    frame = pl.concat(parts, how="diagonal_relaxed").sort("feed_id", maintain_order=True)  # align by name
     return Table(frame, features)

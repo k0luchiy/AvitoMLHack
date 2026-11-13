@@ -109,6 +109,13 @@ uv run python tools/predict.py configs/E-.../config.py        # сабмит в 
 Общие тяжёлые величины (`ctx.sim` — косинус кандидат×история, `ctx.cand_unit`, `ctx.same_category`)
 считаются один раз на ленту. Затем новая версия в `configs/_base_/data.py` или в конфиге эксперимента
 и `tools/build_features.py --version vN --blocks ...`.
+Чтобы не пересчитывать все блоки ради одного нового, кэш можно собрать только с новым блоком
+(`tools/build_features.py --version v1-src1 --blocks history_source_recent`) и подклеить к основной версии:
+`data.extra_feature_versions=["v1-src1"]` (соединение по `(feed_id, item_id)`, шард к шарду; версии неизменяемы).
+
+**Память.** Train грузится «экономно» (`load_table(..., lean=True)`): матрица float32 заполняется по шардам,
+и колонки признаков шарда освобождаются сразу после копирования, так что полная таблица признаков и матрица
+не лежат в памяти одновременно. Порядок строк тот же, что у обычной загрузки (проверяется тестом).
 
 **Новая модель.** Класс в `src/avito_rank/models/`, наследник `RankingModel`, с `@MODELS.register("name")`.
 `fit()` периодически вызывает `runner.evaluate(step, predict_fn)` и останавливается по `runner.should_stop`;

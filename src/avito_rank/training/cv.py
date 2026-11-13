@@ -82,7 +82,7 @@ def train_cv(cfg: Config) -> dict:
 
     extra = None
     if cv.get("with_train", False):
-        table = load_table("train", cfg.data, seed=seed)
+        table = load_table("train", cfg.data, seed=seed, lean=True)
         extra = (table.X, table.y, table.groups, table.features)
         del table
     val = load_table("val", cfg.data)
