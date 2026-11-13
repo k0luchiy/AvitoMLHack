@@ -114,17 +114,23 @@ def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, s
         frame = frame.join(stacked, on=["feed_id", "item_id"], how="left", maintain_order="left")
     if data_cfg.get("context", True):
         frame = add_context(frame, data_cfg.get("context_columns"))
-    viewed = data_cfg.get("neg_viewed_margin")
-    if neg_per_feed and viewed is not None:
-        # Negatives only from the part of the feed the user likely saw: shown position (train `pos`)
-        # at most `viewed` below the last click. `pos` only selects rows, it is not a feature.
-        last_click = pl.when(pl.col("target") == 1).then(pl.col("pos")).max().over("feed_id")
-        frame = frame.filter((pl.col("target") == 1) | (pl.col("pos") <= last_click + viewed))
     if neg_per_feed:
         noise = pl.Series("_r", np.random.default_rng(seed).random(len(frame)), dtype=pl.Float32)
-        frame = frame.with_columns(noise).filter(
-            (pl.col("target") == 1) | (pl.col("_r").rank("ordinal").over(["feed_id", "target"]) <= neg_per_feed)
-        ).drop("_r")
+        viewed = data_cfg.get("neg_viewed_margin")
+        if viewed is None:
+            frame = frame.with_columns(noise).filter(
+                (pl.col("target") == 1) | (pl.col("_r").rank("ordinal").over(["feed_id", "target"]) <= neg_per_feed)
+            ).drop("_r")
+        else:
+            # Negatives only from the part of the feed the user likely saw: shown position (train `pos`)
+            # at most `viewed` below the last click. `pos` only selects rows, it is not a feature.
+            # The flag is a column (computed per feed, not inside the per-(feed, target) rank window) and
+            # a single filter keeps the peak memory of the parallel shard load; ineligible rows rank after
+            # all noise values in [0, 1).
+            last_click = pl.when(pl.col("target") == 1).then(pl.col("pos")).max().over("feed_id")
+            frame = frame.with_columns(noise, (pl.col("pos") <= last_click + viewed).fill_null(False).alias("_v"))
+            rank = pl.when(pl.col("_v")).then(pl.col("_r")).otherwise(2.0).rank("ordinal").over(["feed_id", "target"])
+            frame = frame.filter((pl.col("target") == 1) | (pl.col("_v") & (rank <= neg_per_feed))).drop("_r", "_v")
     return frame
 
 
