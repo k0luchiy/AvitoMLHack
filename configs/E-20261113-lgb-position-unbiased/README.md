@@ -1,15 +1,15 @@
 ---
 id: E-20261113-lgb-position-unbiased
 hypothesis: H-019     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-13
 baseline: E-20261113-lgb-item-stats
-decision: null           # accepted | rejected | inconclusive
+decision: inconclusive     # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.37267        # written by tools/train.py
+delta: 0.00115           # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00062, 0.00302] # written by tools/train.py
 ---
 
 # E-20261113-lgb-position-unbiased
@@ -37,9 +37,32 @@ H-019 — Позиционное смещение в функции потерь
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-13T22:40:50, commit `7046434`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261113-lgb-position-unbiased`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37267** |
+| val NDCG@10 | 0.24674 |
+| val NDCG@30 | 0.31496 |
+| лучший шаг | 300 |
+| train: лент / строк | 251,726 / 7,948,174 |
+| признаков | 127 |
+| время обучения, с | 564 |
+| Δ к `E-20261113-lgb-item-stats` (95% CI) | +0.00115 [-0.00062, +0.00302] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5727 (2693), 21-50: 0.4099 (3286), 51-100: 0.3323 (3138), 101-300: 0.2719 (5306)
+- history: 0: 0.3770 (194), 1-63: 0.3916 (1760), 64-255: 0.3748 (8293), 256: 0.3603 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+- Unbiased LambdaRank (позиции ≥ 100 — одна корзина): val NDCG **0.37267**, Δ к item-stats **+0.00115**
+  [−0.00062, +0.00302] — CI включает 0, порог +0.002 не достигнут → **inconclusive**.
+- Лучший шаг тот же (300), кривая выше baseline на всех шагах 100–500 (0.3711 / 0.3722 / 0.3727 / 0.3723 / 0.3722).
+- Срезы: прирост в лентах 5–20 (+0.0030) и 51–100 (+0.0030), длинные ленты 101–300 почти без изменений (+0.0005);
+  история 1–63 +0.0063, полная история (256) −0.0008.
+- В отличие от H-002 (pos признаком, −0.0048) учёт позиции в функции потерь не вредит: смещение есть, но не главный
+  ограничитель. Дальше: (1) второй seed для подтверждения; (2) добавить эту модель участником смеси H-018 — она
+  обучена с другими градиентами, ошибки менее коррелированы; (3) H-019 (б) — веса позитивов по базовому CTR позиции.
