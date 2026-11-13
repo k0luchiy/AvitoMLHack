@@ -83,17 +83,25 @@ def _save_results(out: Path, results: dict, readme: Path | None) -> None:
         update_hypotheses(REPO_ROOT)
 
 
-def train(cfg: Config) -> dict:
-    exp = cfg.experiment
-    out = run_dir(exp.id)
+def prepare_run(cfg: Config) -> tuple[Path, int, int]:
+    """Run folder (refusing to overwrite a kept result), log sink, config dump, seeds."""
+    out = run_dir(cfg.experiment.id)
     if out.exists() and any(out.iterdir()) and not cfg.get("overwrite", False):
         raise FileExistsError(f"{out} exists; pass --set overwrite=true or change experiment.id")
     out.mkdir(parents=True, exist_ok=True)
     sink = logger.add(out / "train.log")
     cfg.dump(out / "config.json")
-    seed = int(exp.get("seed", 0))
+    seed = int(cfg.experiment.get("seed", 0))
     random.seed(seed)
     np.random.seed(seed)
+    return out, sink, seed
+
+
+def train(cfg: Config) -> dict:
+    if cfg.get("cv"):
+        from .cv import train_cv
+        return train_cv(cfg)
+    out, sink, seed = prepare_run(cfg)
     started = time.time()
 
     # Peak memory: the train frame and its matrix coexist only briefly; the frame is
@@ -120,6 +128,17 @@ def train(cfg: Config) -> dict:
     del X
     fit_seconds = time.time() - fit_started
 
+    finish(cfg, out, runner, val_frame, train_info, len(features), fit_seconds, model.save,
+           model.feature_importance() if hasattr(model, "feature_importance") else None)
+    logger.remove(sink)
+    return runner.results
+
+
+def finish(cfg: Config, out: Path, runner: Runner, val_frame: pl.DataFrame, train_info: dict, n_features: int,
+           fit_seconds: float, save_model, importance: dict | None) -> dict:
+    """Shared tail of a run: metrics of runner.best_pred on val, slices, paired bootstrap
+    vs the baseline, artifacts, README/HYPOTHESES.md, after_run hooks."""
+    exp = cfg.experiment
     pred = runner.best_pred
     feeds, per_feed = ndcg_per_feed(runner.val_feed, pred, runner.val_y)
     results = {
@@ -127,7 +146,7 @@ def train(cfg: Config) -> dict:
         "finished": datetime.now().isoformat(timespec="seconds"),
         "git": runner.git, "feature_version": cfg.data.feature_version, "train": train_info,
         "best_step": runner.best["step"], "val": runner.best["metrics"], "slices": _slices(val_frame, per_feed, feeds),
-        "train_time_sec": round(fit_seconds), "n_features": len(features),
+        "train_time_sec": round(fit_seconds), "n_features": n_features,
     }
     pred_frame = val_frame.select("feed_id", "item_id").with_columns(pl.Series("score", pred))
     pred_frame.write_parquet(out / "val_pred.parquet")
@@ -144,14 +163,14 @@ def train(cfg: Config) -> dict:
         else:
             logger.warning(f"baseline {baseline}: no val_pred.parquet in {base_path.parent}")
 
-    model.save(out / "model")
-    if hasattr(model, "feature_importance"):
-        (out / "feature_importance.json").write_text(json.dumps(model.feature_importance(), indent=1))
+    save_model(out / "model")
+    if importance is not None:
+        (out / "feature_importance.json").write_text(json.dumps(importance, indent=1))
     readme = Path(cfg._path).parent / "README.md" if cfg.get("update_readme", True) else None
     _save_results(out, results, readme)
     for hook in runner.hooks:  # hooks may add info (e.g. results["mlflow"])
         hook.after_run(runner, results)
     _save_results(out, results, readme)
     logger.info(f"RESULT {exp.id}: {results['val']} best_step={results['best_step']}")
-    logger.remove(sink)
+    runner.results = results
     return results
