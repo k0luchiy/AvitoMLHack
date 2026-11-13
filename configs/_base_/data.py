@@ -3,6 +3,7 @@
 data = dict(
     feature_version="v1",
     feature_blocks=["user_item", "candidate_set", "history_similarity", "history_category"],
+    extra_feature_versions=[],  # caches built with only new blocks, joined by (feed_id, item_id); v1 stays as is
     train_files=40,          # train shards used for fitting (each ~6.1k feeds, random in time)
     neg_per_feed=40,         # train only: keep all positives + up to N random negatives per feed
     context=True,            # in-feed rank / deviation features
