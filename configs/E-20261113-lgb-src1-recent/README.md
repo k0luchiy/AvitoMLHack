@@ -1,7 +1,7 @@
 ---
 id: E-20261113-lgb-src1-recent
 hypothesis: H-014     # from HYPOTHESES.md
-status: draft            # draft | running | done | failed | abandoned
+status: running          # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-13
 baseline: E-20261113-lgb-item-stats
