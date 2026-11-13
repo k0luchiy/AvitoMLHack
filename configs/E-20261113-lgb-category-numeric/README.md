@@ -1,7 +1,7 @@
 ---
 id: E-20261113-lgb-category-numeric
 hypothesis: H-004     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: draft            # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-13
 baseline: E-20261113-lgb-item-stats
