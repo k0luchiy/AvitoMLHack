@@ -1,15 +1,15 @@
 ---
 id: E-20261113-lgb-val-cv
 hypothesis: H-005     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-13
 baseline: E-20261113-lgb-hist-v1
-decision: null           # accepted | rejected | inconclusive
+decision: rejected       # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.36234        # written by tools/train.py
+delta: -0.00547          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00842, -0.00279] # written by tools/train.py
 ---
 
 # E-20261113-lgb-val-cv — LightGBM только на val (5-fold CV по пользователям)
@@ -46,9 +46,37 @@ Val собран как test: кандидаты показаны в случа�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-13T13:31:42, commit `d35a346`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261113-lgb-val-cv`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.36234** |
+| val NDCG@10 | 0.23345 |
+| val NDCG@30 | 0.30223 |
+| лучший шаг | 100 |
+| train: лент / строк | 14,423 / 1,389,971 |
+| признаков | 113 |
+| время обучения, с | 2464 |
+| Δ к `E-20261113-lgb-hist-v1` (95% CI) | -0.00547 [-0.00842, -0.00279] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5620 (2693), 21-50: 0.4010 (3286), 51-100: 0.3227 (3138), 101-300: 0.2605 (5306)
+- history: 0: 0.3288 (194), 1-63: 0.3766 (1760), 64-255: 0.3639 (8293), 256: 0.3548 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Отклонено.** OOF val NDCG 0.3623 — хуже `E-20261113-lgb-hist-v1` на 0.0055 (95% CI [−0.0084, −0.0028]).
+14 тыс. честных лент val в одиночку не заменяют 245 тыс. смещённых лент train.
+
+- Модель переобучается сразу: OOF-кривая 0.3620 (50 деревьев) → **0.3623 (100)** → 0.3604 (150) → 0.3579 (400).
+  На ~11.5 тыс. лент фолда сигнала хватает на сотню деревьев при lr 0.05 и 31 листе.
+- `category_id` и здесь главный признак (17% gain против 14% у модели на train) — его вес не только артефакт
+  порядка показа в train; H-004 стоит проверять осторожно.
+- Хуже всего срез без истории (0.329 против 0.371 у `hist-v1`, 194 ленты) — таким лентам нужны данные train.
+- Ресурсы: 41 мин (5 фолдов × 3000 деревьев без остановки внутри фолда — лишнее, кривая падает с шага 100),
+  пик памяти 3.5 ГБ.
+
+Дальше по H-005: стекинг (скор модели на train признаком модели на val) и train + val в каждом фолде;
+для CV ставить `num_boost_round` ≈ 1000–1500.
