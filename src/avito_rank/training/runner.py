@@ -111,6 +111,9 @@ def train(cfg: Config) -> dict:
     train_shape = train_table.frame.shape
     X, y, groups = train_table.X, train_table.y, train_table.groups
     train_info = {"rows": len(y), "feeds": len(groups), "positives": int(y.sum())}
+    model = MODELS.build(cfg.model)
+    # Position-unbiased loss: shown position of train rows feeds only the gradients, never X (AGENTS.md §8).
+    fit_kwargs = {"position": train_table.frame["pos"].to_numpy()} if getattr(model, "needs_position", False) else {}
     del train_table
     val_table = load_table("val", cfg.data)
     if features != val_table.features:
@@ -122,9 +125,8 @@ def train(cfg: Config) -> dict:
     for hook in runner.hooks:
         hook.before_run(runner)
 
-    model = MODELS.build(cfg.model)
     fit_started = time.time()
-    model.fit(X, y, groups, features, runner)
+    model.fit(X, y, groups, features, runner, **fit_kwargs)
     del X
     fit_seconds = time.time() - fit_started
 
