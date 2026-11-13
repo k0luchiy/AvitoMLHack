@@ -1,15 +1,15 @@
 ---
 id: E-20261113-lgb-more-feeds
 hypothesis: H-009     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-13
 baseline: E-20261113-lgb-item-stats
-decision: null           # accepted | rejected | inconclusive
+decision: inconclusive   # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.37263        # written by tools/train.py
+delta: 0.00111           # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00088, 0.00319] # written by tools/train.py
 ---
 
 # E-20261113-lgb-more-feeds — вдвое больше лент при том же числе строк
@@ -42,9 +42,37 @@ Lambdarank учится на парах «позитив — негатив» в
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-13T14:22:58, commit `ed1404f`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261113-lgb-more-feeds`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37263** |
+| val NDCG@10 | 0.24702 |
+| val NDCG@30 | 0.31517 |
+| лучший шаг | 900 |
+| train: лент / строк | 504,055 / 6,529,894 |
+| признаков | 127 |
+| время обучения, с | 698 |
+| Δ к `E-20261113-lgb-item-stats` (95% CI) | +0.00111 [-0.00088, +0.00319] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5674 (2693), 21-50: 0.4140 (3286), 51-100: 0.3325 (3138), 101-300: 0.2719 (5306)
+- history: 0: 0.3871 (194), 1-63: 0.3894 (1760), 64-255: 0.3750 (8293), 256: 0.3602 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Неоднозначно.** val NDCG 0.3726 против 0.3715 у `E-20261113-lgb-item-stats`: Δ +0.0011, 95% CI [−0.0009, +0.0032].
+CI включает 0 — критерий не выполнен, но и проигрыша нет.
+
+- Строк вышло меньше расчётного: 6.5 млн (у базы 7.9 млн) — в лентах 17–19.09 меньше кандидатов, чем в среднем.
+  То есть при вдвое большем числе лент и на 17% меньшем числе строк качество не хуже.
+- Модель выходит на плато позже: лучший шаг 900 против 300 у базы — разнообразие лент даёт сигнал более
+  глубоким ансамблям, а лишние негативы той же ленты — нет.
+- Срезы: прирост в лентах 21–300 кандидатов и с историей 1–255, на коротких лентах (5–20) — −0.002.
+- Ресурсы: 12 мин обучения, загрузка 2 мин; кэш v1 train теперь 340 шардов (диск: 98% занято).
+
+Практический вывод: негативы сверх ~12 на ленту не нужны; при нехватке памяти выгоднее брать больше лент.
+Для следующих экспериментов база остаётся `E-20261113-lgb-item-stats` (принят); вариант 340/12 стоит взять
+для финальной модели и проверить вместе с другими улучшениями.
