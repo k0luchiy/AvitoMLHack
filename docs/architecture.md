@@ -116,6 +116,14 @@ uv run python tools/predict.py configs/E-.../config.py        # сабмит в 
 
 **Новый хук.** Наследник `Hook` с `@HOOKS.register("name")`; подключается в `hooks = [...]` конфига.
 
+**Обучение на val (CV).** Ключ `cv = dict(folds=5, seed=0, with_train=False)` в конфиге переключает
+`tools/train.py` на `training/cv.py`: пользователи val делятся на фолды, модель фолда учится на остальных
+лентах val (и на train, если `with_train`), предсказания отложенных лент (OOF) собираются в полный val,
+лучший шаг выбирается один на все фолды. Результаты, срезы и бутстреп к baseline — как у обычного запуска;
+модель — ансамбль фолдов (`models/ensemble.py`), на test берётся среднее. `data.stack_from=[<E-id>]`
+добавляет скоры прошлых экспериментов признаками `stack__<id>` (val — `val_pred.parquet`, test —
+`test_pred.parquet` из `tools/predict.py`); для train таких скоров нет, поэтому только с `with_train=False`.
+
 ## MLflow
 
 Источник правды — папка запуска `$AVITO_WORK_DIR/runs/<id>/`; MLflow — её зеркало. Поэтому сервер

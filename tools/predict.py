@@ -2,6 +2,7 @@
 
     python tools/predict.py configs/E-20261113-lgb-hist-v1/config.py
     -> $AVITO_WORK_DIR/submissions/<experiment id>.parquet
+       $AVITO_WORK_DIR/runs/<experiment id>/test_pred.parquet  (raw scores, for data.stack_from)
 """
 import argparse
 from pathlib import Path
@@ -24,6 +25,7 @@ def main():
         scores.write_parquet(out)
     else:
         out = args.output or work_dir() / "submissions" / f"{cfg.experiment.id}.parquet"
+        scores.write_parquet(run_dir(cfg.experiment.id) / "test_pred.parquet")
         write_submission(scores, Path(out), seed=int(cfg.experiment.get("seed", 0)))
     print(out)
 

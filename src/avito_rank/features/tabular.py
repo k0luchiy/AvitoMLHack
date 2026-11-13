@@ -1,7 +1,7 @@
 """Load cached per-candidate features into a training/eval table.
 
 Order of operations per shard: read cache -> train date window (whole feeds) -> item
-stats join -> in-feed context features (on the FULL feed) -> optional negative sampling
+stats and stacked scores join -> in-feed context features (on the FULL feed) -> optional negative sampling
 (train only). Sampling after context features keeps ranks/means identical to what
 val/test see; stats are joined first so they can be context columns too.
 """
@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 import polars as pl
 
-from ..core.paths import feature_dir
+from ..core.paths import feature_dir, run_dir
 from .context import add_context
 from .item_stats import item_stats_table, msk_timestamp
 
@@ -59,14 +59,34 @@ def _date_filter(data_cfg) -> pl.Expr | None:
     return pl.all_horizontal(conditions) if conditions else None
 
 
+def stacked_scores(split: str, experiments: list[str]) -> pl.DataFrame | None:
+    """Scores of earlier experiments as features (`data.stack_from`), column stack__<id>.
+    Val: the run's val_pred.parquet (out-of-fold for CV runs); test: test_pred.parquet written by
+    tools/predict.py. Train has no honest scores of a model trained on it, so stacking is val/test only."""
+    if not experiments:
+        return None
+    if split == "train":
+        raise ValueError("data.stack_from: no out-of-sample scores for train; use it with cv (with_train=False)")
+    frame = None
+    for exp_id in experiments:
+        path = run_dir(exp_id) / f"{split}_pred.parquet"
+        if not path.exists():
+            raise FileNotFoundError(f"{path}: run tools/train.py / tools/predict.py for {exp_id} first")
+        scores = pl.read_parquet(path).select("feed_id", "item_id", pl.col("score").cast(pl.Float32).alias(f"stack__{exp_id}"))
+        frame = scores if frame is None else frame.join(scores, on=["feed_id", "item_id"], how="full", coalesce=True)
+    return frame
+
+
 def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, seed: int,
-                dates: pl.Expr | None = None) -> pl.DataFrame:
+                dates: pl.Expr | None = None, stacked: pl.DataFrame | None = None) -> pl.DataFrame:
     frame = pl.read_parquet(path)
     if dates is not None:
         frame = frame.filter(dates)
     if stats is not None:
         frame = frame.join(stats, on="item_id", how="left", maintain_order="left").with_columns(
             pl.col("it_n", "it_pos").fill_null(0.0))  # unseen in the window = zero impressions
+    if stacked is not None:
+        frame = frame.join(stacked, on=["feed_id", "item_id"], how="left", maintain_order="left")
     if data_cfg.get("context", True):
         frame = add_context(frame, data_cfg.get("context_columns"))
     if neg_per_feed:
@@ -79,6 +99,7 @@ def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, s
 
 def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6) -> Table:
     is_train = split == "train"
+    stacked = stacked_scores(split, list(data_cfg.get("stack_from") or []))
     folder = feature_dir(data_cfg["feature_version"], split)
     files = sorted(folder.glob("*.parquet"))
     if is_train and data_cfg.get("train_files"):
@@ -97,7 +118,8 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6) -> T
     neg = data_cfg.get("neg_per_feed", 0) if is_train else 0
     dates = _date_filter(data_cfg) if is_train else None
     with ThreadPoolExecutor(threads) as pool:
-        parts = list(pool.map(lambda a: _load_shard(a[1], data_cfg, stats, neg, seed + a[0], dates), enumerate(files)))
+        parts = list(pool.map(lambda a: _load_shard(a[1], data_cfg, stats, neg, seed + a[0], dates, stacked),
+                              enumerate(files)))
     frame = pl.concat(parts, how="diagonal_relaxed").sort("feed_id", maintain_order=True)  # align by name
 
     excluded = set(NON_FEATURES)

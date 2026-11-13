@@ -11,6 +11,7 @@ data = dict(
     train_until=None,        # train only: keep feeds before this MSK date
     item_stats=False,        # join train-only item statistics (tools/build_item_stats.py)
     item_stats_until="2026-09-15",  # train rows see stats of feeds before it; needs train_from >= it
+    stack_from=[],           # val/test only (cv runs): scores of earlier experiments as features stack__<id>
     drop_features=[],
     pos_feature=False,       # train: shown position as a feature; val/test: constant below (never real pos)
     pos_inference_value=0,
