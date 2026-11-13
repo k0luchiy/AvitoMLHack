@@ -25,6 +25,9 @@ def main():
     cfg = load_config(args.config)
     if cfg.get("blend"):  # members' {split}_pred.parquet (run tools/predict.py for each member first)
         scores = blend_scores(args.split, cfg.blend)
+    elif cfg.get("nn"):  # neural ranker (training/nn.py) reads the raw split itself
+        from avito_rank.training.nn import predict_nn
+        scores = predict_nn(run_dir(cfg.experiment.id) / "model", args.split, cfg.nn.get("device", "cuda"))
     else:
         scores = predict_split(run_dir(cfg.experiment.id) / "model", args.split, cfg.data)
     if args.split == "val":

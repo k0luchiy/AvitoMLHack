@@ -1,0 +1,146 @@
+"""Neural ranker (H-006): feed tensors from raw shards, model, streaming training with full-val selection."""
+import json
+
+import numpy as np
+import polars as pl
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from avito_rank.core.config import Config  # noqa: E402
+from avito_rank.loaders.embeddings import load_embeddings  # noqa: E402
+from avito_rank.nn.data import collate, read_feeds  # noqa: E402
+from avito_rank.nn.model import NNRanker  # noqa: E402
+
+N_ITEMS = 400
+
+
+def write_split(root, split, feeds, seed, with_target=True):
+    """Raw shards like the competition: one row per feed, candidates and history as lists.
+    Relevance = closeness of the item vector to the user's taste vector (also seen in history)."""
+    rng = np.random.default_rng(seed)
+    items = rng.normal(size=(N_ITEMS, 128))
+    table = np.clip(np.round(items / np.abs(items).max() * 127), -127, 127).astype(np.int8)
+    folder = root / split
+    (folder / "impressions").mkdir(parents=True)
+    (folder / "item_embeddings").mkdir()
+    mm = np.memmap(folder / "item_embeddings" / "data.memmap", mode="w+", dtype=np.int8, shape=table.shape)
+    mm[:] = table
+    mm.flush()
+    (folder / "item_embeddings" / "data.meta").write_text(
+        json.dumps({"dtype": "int8", "shape": list(table.shape), "order": "C"}))
+    rows = []
+    for feed in range(feeds):
+        taste = rng.normal(size=128)
+        n = int(rng.integers(5, 25))
+        cand = rng.choice(N_ITEMS, n, replace=False)
+        rel = items[cand] @ taste
+        target = (rel >= np.sort(rel)[-2]).astype(np.int8)  # top-2 are clicked
+        emb_idx = cand.astype(np.int32)
+        emb_idx[rng.random(n) < 0.05] = -1
+        h = 0 if feed % 7 == 0 else int(rng.integers(1, 40))  # some empty histories
+        hist = np.argsort(-(items @ taste))[:h] if h else np.array([], dtype=np.int64)
+        h_idx = hist.astype(np.int32)
+        if h:
+            h_idx[rng.random(h) < 0.2] = -1
+        row = {
+            "feed_id": feed + seed * 10000, "timestamp": 0, "user_id": feed,
+            "category_id": rng.integers(2, 50, n).astype(np.int8).tolist(),
+            **{f"f{i}": rng.random(n).astype(np.float32).tolist() for i in range(1, 6)},
+            "item_id__embedding_idx": emb_idx.tolist(), "item_id": (cand + 1000).astype(np.int32).tolist(),
+            "user_embedding": np.clip(taste * 40, -127, 127).astype(np.int8).tolist(),
+            "history__item_id": (hist + 1000).astype(np.int32).tolist(),
+            "history__category_id": rng.integers(2, 50, h).astype(np.int8).tolist(),
+            "history__event_type": rng.integers(1, 11, h).astype(np.int8).tolist(),
+            "history__event_source": rng.integers(0, 20, h).astype(np.int8).tolist(),
+            "history__item_id__embedding_idx": h_idx.tolist(),
+        }
+        if with_target:
+            row["target"] = target.tolist()
+        rows.append(row)
+    half = len(rows) // 2
+    for k, chunk in enumerate((rows[:half], rows[half:])):
+        pl.DataFrame(chunk, schema_overrides={
+            "category_id": pl.List(pl.Int8), "target": pl.List(pl.Int8), "user_embedding": pl.List(pl.Int8),
+            "history__category_id": pl.List(pl.Int8), "history__event_type": pl.List(pl.Int8),
+            "history__event_source": pl.List(pl.Int8), "history__item_id": pl.List(pl.Int32),
+            "history__item_id__embedding_idx": pl.List(pl.Int32), "item_id": pl.List(pl.Int32),
+            "item_id__embedding_idx": pl.List(pl.Int32), "feed_id": pl.Int32,
+        } if with_target else None).write_parquet(folder / "impressions" / f"part-{k:05d}.parquet")
+    return table
+
+
+@pytest.fixture
+def data(tmp_path, monkeypatch):
+    monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "competition"))
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "work"))
+    load_embeddings.cache_clear()
+    tables = {split: write_split(tmp_path / "competition", split, feeds, seed)
+              for split, feeds, seed in (("train", 300, 1), ("val", 80, 2))}
+    yield tmp_path, tables
+    load_embeddings.cache_clear()
+
+
+def test_read_feeds_maps_embeddings_and_keeps_empty_histories(data):
+    root, tables = data
+    path = sorted((root / "competition" / "val" / "impressions").glob("*.parquet"))
+    block = read_feeds(path, "val")
+    raw = pl.concat([pl.read_parquet(p) for p in path])
+    assert len(block) == raw.height and block.c_off[-1] == raw["item_id"].list.len().sum()
+    assert (np.diff(block.h_off) == raw["history__item_id"].list.len().to_numpy()).all()
+    assert np.diff(block.h_off).min() == 0
+    idx = raw["item_id__embedding_idx"].explode().to_numpy()
+    assert (block.c_emb[idx < 0] == 0).all()
+    assert np.array_equal(block.table[block.c_emb[idx >= 0]], tables["val"][idx[idx >= 0]])
+    assert not block.table[0].any()
+
+
+def test_collate_pads_and_keeps_every_positive_when_sampling(data):
+    root, _ = data
+    block = read_feeds(sorted((root / "competition" / "train" / "impressions").glob("*.parquet")), "train")
+    feeds = np.arange(8)
+    full = collate(block, feeds)
+    assert full["c_pad"].shape == (8, block.sizes[:8].max())
+    assert ((~full["c_pad"]).sum(1) == block.sizes[:8]).all()
+    sampled = collate(block, feeds, neg_per_feed=2, rng=np.random.default_rng(0))
+    assert ((~sampled["c_pad"]).sum(1) <= 4).all()
+    assert sampled["target"].sum() == full["target"].sum()
+
+
+def test_model_handles_empty_history_and_padding(data):
+    root, _ = data
+    block = read_feeds(sorted((root / "competition" / "val" / "impressions").glob("*.parquet")), "val")
+    empty = np.flatnonzero(np.diff(block.h_off) == 0)[:2]
+    batch = collate(block, np.r_[empty, 1, 2])
+    model = NNRanker(width=32, layers=1, heads=2).eval()
+    with torch.no_grad():
+        scores = model({k: torch.as_tensor(v) for k, v in batch.items() if k != "rows"})
+    assert scores.shape == batch["c_pad"].shape and torch.isfinite(scores).all()
+    only_empty = collate(block, empty)
+    with torch.no_grad():
+        assert torch.isfinite(model({k: torch.as_tensor(v) for k, v in only_empty.items() if k != "rows"})).all()
+
+
+def test_train_nn_selects_on_full_val_and_predicts(data):
+    from avito_rank.training import train
+    from avito_rank.training.nn import predict_nn
+
+    root, _ = data
+    cfg = Config({
+        "_path": str(root / "config.py"), "update_readme": False,
+        "experiment": {"id": "E-test-nn", "seed": 1, "baseline": ""},
+        "data": {"feature_version": "unused"},
+        "nn": {"width": 32, "layers": 1, "heads": 2, "max_steps": 60, "eval_every": 20, "warmup": 5,
+               "batch_feeds": 16, "workers": 0, "device": "cpu", "lr": 3e-3},
+        "hooks": [{"type": "logger"}],
+    })
+    results = train(cfg)
+    run = root / "work" / "runs" / "E-test-nn"
+    pred = pl.read_parquet(run / "val_pred.parquet")
+    raw = pl.concat([pl.read_parquet(p) for p in sorted((root / "competition" / "val" / "impressions").glob("*"))])
+    assert pred.height == raw["item_id"].list.len().sum()
+    assert results["best_step"] in (20, 40, 60) and results["val"]["ndcg"] > 0.6  # random is far lower
+    again = predict_nn(run / "model", "val", device="cpu")
+    joined = pred.join(again.rename({"score": "again"}), on=["feed_id", "item_id"])
+    assert joined.height == pred.height
+    assert np.allclose(joined["score"].to_numpy(), joined["again"].to_numpy(), atol=1e-4)
