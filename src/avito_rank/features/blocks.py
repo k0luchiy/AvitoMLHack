@@ -118,3 +118,42 @@ class HistoryCategory(FeatureBlock):
         same = np.where(eq & ctx.hist_present[None, :], ctx.sim, -2.0)
         out["h_max_samecat"] = np.where(count > 0, same.max(1), np.nan)
         return out
+
+
+@FEATURES.register("history_source_recent")
+class HistorySourceRecent(FeatureBlock):
+    """H-014: short-term interest inside one strong history source (source 1, by gain of h_max_s1).
+
+    The history is first restricted to the source, then its first K events are taken (index 0 =
+    newest); cosine aggregates use only events with a valid embedding. Feed-level counts of the
+    source in the overall prefixes 16/64 and the overall index of its newest event tell a recent
+    profile from a long inactive one. Windows are fixed in HYPOTHESES.md (H-014), not tuned."""
+
+    SOURCE = 1
+    WINDOWS = (4, 16)
+    PREFIXES = (16, 64)
+    NONE = 300.0  # newest-event index when the source is absent (history is at most 256 long)
+
+    def compute(self, ctx: FeedContext):
+        s = self.SOURCE
+        out = {}
+        source = ctx.event_source == s if ctx.h else np.zeros(0, bool)
+        valid = np.flatnonzero(source & ctx.hist_present) if ctx.h else np.zeros(0, int)
+        for k in self.WINDOWS:
+            idx = valid[:k]
+            if len(idx):
+                sim = ctx.sim[:, idx]
+                out[f"s{s}_max{k}"], out[f"s{s}_mean{k}"] = sim.max(1), sim.mean(1)
+            else:
+                out[f"s{s}_max{k}"], out[f"s{s}_mean{k}"] = ctx.nan(), ctx.nan()
+        idx = valid[:16]
+        if len(idx):
+            centroid = ctx.hist_unit[idx].mean(0)
+            out[f"s{s}_cent16"] = ctx.cand_unit @ (centroid / max(np.linalg.norm(centroid), EPS))
+        else:
+            out[f"s{s}_cent16"] = ctx.nan()
+        for p in self.PREFIXES:
+            out[f"s{s}_cnt{p}"] = np.full(ctx.m, source[:p].sum(), np.float32)
+        newest = np.flatnonzero(source)
+        out[f"s{s}_last_pos"] = np.full(ctx.m, newest[0] if len(newest) else self.NONE, np.float32)
+        return out
