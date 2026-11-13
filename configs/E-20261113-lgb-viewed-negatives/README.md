@@ -1,15 +1,15 @@
 ---
 id: E-20261113-lgb-viewed-negatives
 hypothesis: H-020     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-13
 baseline: E-20261113-lgb-item-stats
-decision: null           # accepted | rejected | inconclusive
+decision: rejected       # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.36646        # written by tools/train.py
+delta: -0.00506          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00731, -0.00275] # written by tools/train.py
 ---
 
 # E-20261113-lgb-viewed-negatives
@@ -36,9 +36,32 @@ H-020 — Негативы только из просмотренной част
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-13T23:05:32, commit `2722fab`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261113-lgb-viewed-negatives`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.36646** |
+| val NDCG@10 | 0.23826 |
+| val NDCG@30 | 0.30735 |
+| лучший шаг | 200 |
+| train: лент / строк | 251,726 / 6,868,398 |
+| признаков | 127 |
+| время обучения, с | 397 |
+| Δ к `E-20261113-lgb-item-stats` (95% CI) | -0.00506 [-0.00731, -0.00275] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5653 (2693), 21-50: 0.4038 (3286), 51-100: 0.3260 (3138), 101-300: 0.2663 (5306)
+- history: 0: 0.3621 (194), 1-63: 0.3846 (1760), 64-255: 0.3675 (8293), 256: 0.3569 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+- Негативы только из просмотренной части ленты (`pos ≤ последний клик + 10`): val NDCG **0.36646**, Δ к item-stats
+  **−0.00506** [−0.00731, −0.00275] → **rejected**.
+- Строк train 6.87M против 7.95M (−14%) при тех же 251 726 лентах; лучший шаг 200 вместо 300.
+- Просадка во всех срезах, в том числе в длинных лентах 101–300 (0.2663 против 0.2714), где таких негативов больше
+  всего — то есть сработал риск из гипотезы: в val кандидаты перемешаны, и «лёгкие» негативы из хвоста ленты
+  прод-ранкера похожи на большинство негативов val. Модель, не видевшая их, хуже отделяет их от позитивов.
+- Вывод для H-016 и похожих идей: сдвигать распределение негативов train в сторону «трудных» вредно; полезнее
+  учитывать смещение в функции потерь (H-019) и не трогать выборку.
