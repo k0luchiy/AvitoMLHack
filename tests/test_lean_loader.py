@@ -31,6 +31,8 @@ def cache(tmp_path, monkeypatch):
         extra.mkdir(parents=True)
         for i, feeds in enumerate([[5, 1, 9, 12], [3, 7, 2], [11, 4, 8, 6, 10]]):
             frame = shard(feeds, i, 0)
+            if i == 1:  # an older builder wrote columns in another order
+                frame = frame.select(list(reversed(frame.columns)))
             if split == "val":
                 frame = frame.drop("pos")
             frame.write_parquet(folder / f"{i:04d}.parquet")

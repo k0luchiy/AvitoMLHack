@@ -183,8 +183,10 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean
     columns = list(dict.fromkeys(c for part in parts for c in part.columns))
     features = _features(columns, data_cfg)
     if lean:
-        if any(part.columns != parts[0].columns for part in parts):
-            raise ValueError("lean load needs identical columns in every shard")
+        # Shards built by different builder versions may order columns differently: only the set matters,
+        # columns are selected by name.
+        if any(set(part.columns) != set(parts[0].columns) for part in parts):
+            raise ValueError("lean load needs the same columns in every shard")
         frame, matrix = _lean(parts, features)
         return Table(frame, features, matrix)
     frame = pl.concat(parts, how="diagonal_relaxed").sort("feed_id", maintain_order=True)  # align by name
