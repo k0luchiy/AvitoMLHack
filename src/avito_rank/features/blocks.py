@@ -157,3 +157,40 @@ class HistorySourceRecent(FeatureBlock):
         newest = np.flatnonzero(source)
         out[f"s{s}_last_pos"] = np.full(ctx.m, newest[0] if len(newest) else self.NONE, np.float32)
         return out
+
+
+@FEATURES.register("history_unique")
+class HistoryUnique(FeatureBlock):
+    """H-013: candidate vs the history's *unique* items, so a repeatedly touched item counts once.
+
+    An item is represented by its newest occurrence (index 0 = newest); item_id 0 (unknown) is
+    never merged, each such event stays separate. Similarity aggregates use only items with a
+    valid embedding. Repeats are kept as a separate signal: how often the closest item occurs."""
+
+    def compute(self, ctx: FeedContext):
+        names = ["u_mean", "u_top5", "u_centroid", "u_share08", "u_share06", "u_argmax_pos", "u_argmax_reps"]
+        if ctx.h == 0:
+            out = {name: ctx.nan() for name in names}
+            out["u_n"] = ctx.zeros()
+            return out
+        items = np.asarray(ctx.row["history__item_id"], np.int64)
+        keyed = np.where(items > 0, items, -1 - np.arange(ctx.h))  # unknown ids stay distinct
+        _, first, counts = np.unique(keyed, return_index=True, return_counts=True)
+        unique = first[ctx.hist_present[first]]  # newest occurrence of each item with an embedding
+        reps = counts[ctx.hist_present[first]]
+        out = {"u_n": np.full(ctx.m, len(unique), np.float32)}
+        if not len(unique):
+            out.update({name: ctx.nan() for name in names})
+            return out
+        s = ctx.sim[:, unique]
+        k = min(5, len(unique))
+        out["u_mean"] = s.mean(1)
+        out["u_top5"] = -np.partition(-s, k - 1, axis=1)[:, :k].mean(1)
+        centroid = ctx.hist_unit[unique].mean(0)
+        out["u_centroid"] = ctx.cand_unit @ (centroid / max(np.linalg.norm(centroid), EPS))
+        out["u_share08"] = (s > 0.8).mean(1)
+        out["u_share06"] = (s > 0.6).mean(1)
+        best = s.argmax(1)
+        out["u_argmax_pos"] = unique[best].astype(np.float32)
+        out["u_argmax_reps"] = reps[best].astype(np.float32)
+        return out
