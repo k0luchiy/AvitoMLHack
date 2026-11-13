@@ -1,15 +1,15 @@
 ---
 id: E-20261114-blend-3-nn
 hypothesis: H-006     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-14
 baseline: E-20261113-blend-stats-feeds-posbias
-decision: null           # accepted | rejected | inconclusive
+decision: inconclusive     # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.37471        # written by tools/train.py
+delta: 0.00049           # written by tools/train.py (vs baseline)
+delta_ci95: [-0.0006, 0.00166] # written by tools/train.py
 ---
 
 # E-20261114-blend-3-nn
@@ -33,9 +33,27 @@ Baseline — трёхмодельная смесь `E-20261113-blend-stats-feeds
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-14T00:56:56, commit `d45d2e1`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261114-blend-3-nn`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37471** |
+| val NDCG@10 | 0.24994 |
+| val NDCG@30 | 0.31746 |
+| участники смеси (веса) | `E-20261113-lgb-item-stats` (0.25), `E-20261113-lgb-more-feeds` (0.25), `E-20261113-lgb-position-unbiased` (0.25), `E-20261114-nn-history` (0.25) |
+| Δ к `E-20261113-blend-stats-feeds-posbias` (95% CI) | +0.00049 [-0.00060, +0.00166] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5753 (2693), 21-50: 0.4152 (3286), 51-100: 0.3324 (3138), 101-300: 0.2728 (5306)
+- history: 0: 0.3841 (194), 1-63: 0.3891 (1760), 64-255: 0.3776 (8293), 256: 0.3625 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+- Три бустинга + нейросеть (равные веса 0.25): val NDCG **0.37471**; к трёхмодельной смеси **+0.00049**
+  [−0.00060, +0.00166] → **inconclusive** (порог +0.002 не достигнут). К item-stats: +0.00318 [+0.00153, +0.00489].
+- Сеть (0.3622) менее коррелирована с бустингами (ранговая корреляция 0.928), но слишком слабая: при весе 0.25 её
+  разнообразие почти полностью съедается разницей в качестве. Веса по val не подбирались.
+- Рабочей остаётся смесь `E-20261113-blend-stats-feeds-posbias`. Сеть имеет смысл возвращать в смесь только после
+  того, как одиночная версия приблизится к бустингу (item-статистики на вход).
