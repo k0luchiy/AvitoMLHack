@@ -9,5 +9,5 @@ experiment = dict(
 )
 
 # Override only what this experiment changes, e.g.:
-# data = dict(item_stats=True)
+# data = dict(train_from="2026-09-17", item_stats=True)
 # model = dict(params=dict(learning_rate=0.03))

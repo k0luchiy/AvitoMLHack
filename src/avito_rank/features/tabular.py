@@ -1,8 +1,9 @@
 """Load cached per-candidate features into a training/eval table.
 
-Order of operations per shard: read cache -> in-feed context features (on the FULL
-feed) -> item stats join -> optional negative sampling (train only). Sampling after
-context features keeps ranks/means identical to what val/test see.
+Order of operations per shard: read cache -> train date window (whole feeds) -> item
+stats join -> in-feed context features (on the FULL feed) -> optional negative sampling
+(train only). Sampling after context features keeps ranks/means identical to what
+val/test see; stats are joined first so they can be context columns too.
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ import polars as pl
 
 from ..core.paths import feature_dir
 from .context import add_context
-from .item_stats import item_stats_table
+from .item_stats import item_stats_table, msk_timestamp
 
 KEYS = ["feed_id", "timestamp", "user_id", "item_id"]
 LABELS = ["target", "pos"]
@@ -48,12 +49,26 @@ class Table:
         return self.frame.select("feed_id", "item_id")
 
 
-def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, seed: int) -> pl.DataFrame:
+def _date_filter(data_cfg) -> pl.Expr | None:
+    """Train feeds in [train_from, train_until) by MSK date; None = no restriction."""
+    conditions = []
+    if data_cfg.get("train_from"):
+        conditions.append(pl.col("timestamp") >= msk_timestamp(data_cfg["train_from"]))
+    if data_cfg.get("train_until"):
+        conditions.append(pl.col("timestamp") < msk_timestamp(data_cfg["train_until"]))
+    return pl.all_horizontal(conditions) if conditions else None
+
+
+def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, seed: int,
+                dates: pl.Expr | None = None) -> pl.DataFrame:
     frame = pl.read_parquet(path)
+    if dates is not None:
+        frame = frame.filter(dates)
+    if stats is not None:
+        frame = frame.join(stats, on="item_id", how="left", maintain_order="left").with_columns(
+            pl.col("it_n", "it_pos").fill_null(0.0))  # unseen in the window = zero impressions
     if data_cfg.get("context", True):
         frame = add_context(frame, data_cfg.get("context_columns"))
-    if stats is not None:
-        frame = frame.join(stats, on="item_id", how="left")
     if neg_per_feed:
         noise = pl.Series("_r", np.random.default_rng(seed).random(len(frame)), dtype=pl.Float32)
         frame = frame.with_columns(noise).filter(
@@ -73,14 +88,16 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6) -> T
 
     stats = None
     if data_cfg.get("item_stats"):
-        holdout_from = data_cfg["item_stats_holdout_from"]
-        if is_train and len(files) > holdout_from:
-            raise ValueError(f"train_files={len(files)} overlaps item-stats shards from {holdout_from}")
-        stats = item_stats_table("holdout" if is_train else "full", holdout_from)
+        until = data_cfg["item_stats_until"]
+        if is_train and (not data_cfg.get("train_from") or data_cfg["train_from"] < until):
+            raise ValueError(f"item stats until {until}: train rows must start at or after it "
+                             f"(data.train_from={data_cfg.get('train_from')}), else they see their own labels")
+        stats = item_stats_table("until" if is_train else "full", until)
 
     neg = data_cfg.get("neg_per_feed", 0) if is_train else 0
+    dates = _date_filter(data_cfg) if is_train else None
     with ThreadPoolExecutor(threads) as pool:
-        parts = list(pool.map(lambda a: _load_shard(a[1], data_cfg, stats, neg, seed + a[0]), enumerate(files)))
+        parts = list(pool.map(lambda a: _load_shard(a[1], data_cfg, stats, neg, seed + a[0], dates), enumerate(files)))
     frame = pl.concat(parts, how="diagonal_relaxed").sort("feed_id", maintain_order=True)  # align by name
 
     excluded = set(NON_FEATURES)
