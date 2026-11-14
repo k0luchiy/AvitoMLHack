@@ -1,7 +1,7 @@
 ---
 id: E-20261114-blend-4-cb
 hypothesis: H-008     # from HYPOTHESES.md
-status: draft            # draft | running | done | failed | abandoned
+status: running          # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-14
 baseline: E-20261113-blend-stats-feeds-posbias
