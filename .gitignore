@@ -47,3 +47,8 @@ data/
 # --- Temporary ---
 tmp/
 temp/
+
+# --- Analysis outputs: tables and figures are versioned, HTML is regenerated ---
+!analysis/outputs/
+!analysis/outputs/**
+analysis/outputs/report/report.html

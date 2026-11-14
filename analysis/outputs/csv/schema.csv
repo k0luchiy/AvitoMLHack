@@ -1,0 +1,20 @@
+column,dtype,role
+feed_id,Int32,key
+timestamp,Int32,key/time
+user_id,Int32,key (not a feature)
+category_id,List(Int8),feature/categorical
+f1,List(Float32),feature/numeric
+f2,List(Float32),feature/numeric
+f3,List(Float32),feature/numeric
+f4,List(Float32),feature/numeric
+f5,List(Float32),feature/numeric
+pos,List(Int16),train-only exposure artifact (not a feature)
+target,List(Int8),label
+item_id__embedding_idx,List(Int32),index (not a feature)
+item_id,List(Int32),key (not a feature)
+user_embedding,List(Int8),feature source
+history__item_id,List(Int32),history key (not a feature)
+history__category_id,List(Int8),history feature source
+history__event_type,List(Int8),history feature source
+history__event_source,List(Int8),history feature source
+history__item_id__embedding_idx,List(Int32),history index (not a feature)

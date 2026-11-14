@@ -1,0 +1,4 @@
+metric,value
+mean_top10_same_category,0.7878
+median_top10_same_category,0.9
+random_baseline,0.05571242999999999

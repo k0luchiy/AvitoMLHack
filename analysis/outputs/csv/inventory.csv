@@ -1,0 +1,4 @@
+split,parquet_files,feeds,candidates,candidates_per_feed,embedding_rows,embedding_dim,embedding_dtype,memmap_bytes,memmap_gib
+train,512,3151208,246745836,78.3,81557944,128,int8,10439416832,9.72
+val,64,14423,1389971,96.37,2516711,128,int8,322139008,0.3
+test,64,28595,2904806,101.58,4710948,128,int8,603001344,0.56
