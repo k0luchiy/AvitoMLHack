@@ -15,5 +15,6 @@ experiment = dict(
 # before 15.09, val/test of all train. Sum and max are also ranked inside the feed.
 data = dict(
     extra_feature_versions=["cf1"],
+    load_threads=3,  # +9 columns: 6 parallel shard loads exceed 15 GB RAM (same rows)
     context_columns=_CONTEXT + ["it_ctr", "it_ctr_debiased", "it_n", "it_pos_mean", "cf_sum", "cf_max"],
 )
