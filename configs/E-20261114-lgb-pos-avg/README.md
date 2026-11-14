@@ -1,15 +1,15 @@
 ---
 id: E-20261114-lgb-pos-avg
 hypothesis: H-007     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-14
 baseline: E-20261113-lgb-item-stats
-decision: null           # accepted | rejected | inconclusive
+decision: inconclusive         # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.37143        # written by tools/train.py
+delta: -0.00009          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00218, 0.00226] # written by tools/train.py
 ---
 
 # E-20261114-lgb-pos-avg
@@ -37,9 +37,36 @@ H-007 — Усреднение предсказаний по нескольки�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-14T15:47:15, commit `0a3d564`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261114-lgb-pos-avg`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37143** |
+| val NDCG@10 | 0.24612 |
+| val NDCG@30 | 0.31382 |
+| лучший шаг | 800 |
+| train: лент / строк | 251,726 / 7,948,174 |
+| признаков | 128 |
+| время обучения, с | 1215 |
+| Δ к `E-20261113-lgb-item-stats` (95% CI) | -0.00009 [-0.00218, +0.00226] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5691 (2693), 21-50: 0.4098 (3286), 51-100: 0.3307 (3138), 101-300: 0.2714 (5306)
+- history: 0: 0.3636 (194), 1-63: 0.3884 (1760), 64-255: 0.3731 (8293), 256: 0.3614 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Неоднозначно — эффекта нет.** val NDCG 0.37143, к `E-20261113-lgb-item-stats` −0.00009 [−0.00218, +0.00226]:
+ни критерий принятия (≥ +0.001, CI > 0), ни отклонения не выполнены. Срезы совпадают с baseline до третьего знака.
+
+- Прирост +0.0014 из разбора H-002 (база v1, без item-статистик) на текущей базе не воспроизвёлся. Вероятная
+  причина — item-статистики (`it_ctr_debiased`, `it_pos_mean`) уже несут позиционную информацию, а усреднение
+  по позициям лишь возвращает модель к уровню модели без `pos`. Часть прежнего эффекта могла быть и подгонкой
+  набора позиций под val.
+- Ранговая корреляция с item-stats 0.974, с position-unbiased 0.977, с CatBoost 0.978 — как у всех бустингов
+  между собой, поэтому и в смесь добавлять смысла нет.
+- Цена: оценка в 6 раз дороже (обучение 20 мин против ~8). Опция `pos_inference_value=[...]` остаётся в коде,
+  но для бустинга на текущих признаках позиционный дебайасинг через признак закрыт: H-002 (константа) — минус,
+  H-019 (через лосс) — +0.0015 без значимости, H-007 — ноль.
