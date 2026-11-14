@@ -18,7 +18,7 @@ data = dict(
     stack_from=[],           # val/test only (cv runs): scores of earlier experiments as features stack__<id>
     drop_features=[],
     pos_feature=False,       # train: shown position as a feature; val/test: constant below (never real pos)
-    pos_inference_value=0,
+    pos_inference_value=0,   # one constant, or a list: val/test scores averaged over these positions (H-007)
 )
 
 evaluation = dict(monitor="ndcg")  # model selection on full val, official NDCG

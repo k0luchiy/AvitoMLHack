@@ -156,6 +156,35 @@ def _hard_negative_keep(n_hard: int, neg_per_feed: int, data_cfg) -> pl.Expr:
     return (pl.col("target") == 1) | hard | (neg & ~hard & (rest <= neg_per_feed - n_taken))
 
 
+def pos_inference_values(data_cfg) -> list[int]:
+    """`data.pos_inference_value`: one constant or a list (H-007: scores averaged over these positions)."""
+    value = data_cfg.get("pos_inference_value", 0)
+    return [int(v) for v in value] if isinstance(value, (list, tuple)) else [int(value)]
+
+
+def pos_averaged(predict, features: list[str], data_cfg):
+    """Wrap `predict(X)` for val/test of a `pos_feature` model: with several `pos_inference_value`s the
+    score is the mean over them (marginalising the shown position, which is random in val/test).
+    The `pos` column of X is overwritten in place and left at the first value; X is never copied."""
+    values = pos_inference_values(data_cfg)
+    if not data_cfg.get("pos_feature", False) or len(values) == 1:
+        return predict
+    column = features.index("pos")
+
+    def averaged(X):
+        if not X.flags.writeable:
+            X = X.copy()
+        total = None
+        for value in values:
+            X[:, column] = value
+            pred = np.asarray(predict(X), dtype=np.float64)
+            total = pred if total is None else total + pred
+        X[:, column] = values[0]
+        return total / len(values)
+
+    return averaged
+
+
 def _features(columns: list[str], data_cfg: dict) -> list[str]:
     excluded = set(NON_FEATURES)
     if data_cfg.get("pos_feature", False):
@@ -212,7 +241,7 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean
         # Position debiasing: train learns the effect of the shown position from real `pos`;
         # val/test never read `pos` (it is not there) and all candidates get one constant,
         # so the ranking reflects relevance "as if shown at that position".
-        value = data_cfg.get("pos_inference_value", 0)
+        value = pos_inference_values(data_cfg)[0]  # a list is averaged over by `pos_averaged`
         parts = [part.with_columns(pl.lit(value, dtype=pl.Int16).alias("pos")) for part in parts]
     columns = list(dict.fromkeys(c for part in parts for c in part.columns))
     features = _features(columns, data_cfg)

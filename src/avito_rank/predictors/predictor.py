@@ -3,7 +3,7 @@ from pathlib import Path
 
 import polars as pl
 
-from ..features.tabular import load_table
+from ..features.tabular import load_table, pos_averaged
 from ..models.lgbm import load_model
 
 
@@ -14,4 +14,5 @@ def predict_split(model_dir: Path, split: str, data_cfg: dict) -> pl.DataFrame:
     if missing:
         raise ValueError(f"Features missing in {split}: {sorted(missing)[:10]}")
     X = table.frame.select(pl.col(model.features).cast(pl.Float32)).to_numpy()
-    return table.keys.with_columns(pl.Series("score", model.predict(X)))
+    predict = pos_averaged(model.predict, model.features, data_cfg)
+    return table.keys.with_columns(pl.Series("score", predict(X)))
