@@ -240,7 +240,7 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean
 
     neg = data_cfg.get("neg_per_feed", 0) if is_train else 0
     dates = _date_filter(data_cfg) if is_train else None
-    with ThreadPoolExecutor(threads) as pool:
+    with ThreadPoolExecutor(data_cfg.get("load_threads") or threads) as pool:  # fewer = lower peak memory, same rows
         parts = list(pool.map(
             lambda a: _load_shard(a[1], data_cfg, stats, neg, seed + a[0], dates, stacked, extra_dirs), enumerate(files)))
 
