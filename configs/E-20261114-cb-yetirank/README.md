@@ -7,9 +7,9 @@ created: 2026-11-14
 baseline: E-20261113-lgb-item-stats
 decision: null           # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.37236        # written by tools/train.py
+delta: 0.00084           # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00114, 0.00306] # written by tools/train.py
 ---
 
 # E-20261114-cb-yetirank
@@ -37,7 +37,23 @@ H-008 — Смешивание бустингов разных семейств 
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-14T15:12:12, commit `4daaf39`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261114-cb-yetirank`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37236** |
+| val NDCG@10 | 0.24645 |
+| val NDCG@30 | 0.31466 |
+| лучший шаг | 1400 |
+| train: лент / строк | 251,726 / 7,948,174 |
+| признаков | 127 |
+| время обучения, с | 3484 |
+| Δ к `E-20261113-lgb-item-stats` (95% CI) | +0.00084 [-0.00114, +0.00306] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5705 (2693), 21-50: 0.4112 (3286), 51-100: 0.3306 (3138), 101-300: 0.2725 (5306)
+- history: 0: 0.3689 (194), 1-63: 0.3897 (1760), 64-255: 0.3745 (8293), 256: 0.3610 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
