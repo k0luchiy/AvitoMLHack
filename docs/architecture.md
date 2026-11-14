@@ -113,6 +113,13 @@ uv run python tools/predict.py configs/E-.../config.py        # сабмит в 
 (`tools/build_features.py --version v1-src1 --blocks history_source_recent`) и подклеить к основной версии:
 `data.extra_feature_versions=["v1-src1"]` (соединение по `(feed_id, item_id)`, шард к шарду; версии неизменяемы).
 
+**Совместные просмотры (H-023).** Признаки `cf_*` (`features/covis.py`) строятся не блоком, а отдельной версией:
+`tools/build_covis.py --version cf1 --until 2026-09-15 --train-from 2026-09-17 --train-files 170`. Пары
+«пользователь × объявление» берутся из историй train (меток нет; истории val/test не используются). Строки train
+с `--train-from` видят пары из лент до `--until`, остальные строки train — NaN; val/test — пары всего train.
+Подключается `data.extra_feature_versions=["cf1"]`, загрузчик требует `data.train_from >= --train-from`.
+Матрица пар хранится в `$AVITO_WORK_DIR/covis/<version>/` (`.npy`, рабочие процессы читают её через memmap).
+
 **Память.** Train грузится «экономно» (`load_table(..., lean=True)`): матрица float32 заполняется по шардам,
 и колонки признаков шарда освобождаются сразу после копирования, так что полная таблица признаков и матрица
 не лежат в памяти одновременно. Порядок строк тот же, что у обычной загрузки (проверяется тестом).
