@@ -273,19 +273,34 @@ def _cache_job(job) -> tuple[str, float]:
 
 
 def build_cache(version: str, until: str, train_from: str, train_files: int, splits=("val", "test", "train"),
-                workers: int = 3) -> Path:
-    """Feature version `version` for the given splits; train covers the first `train_files` shards."""
+                workers: int = 3, aged_eval: bool = False, pairs_version: str | None = None) -> Path:
+    """Feature version `version` for the given splits; train covers the first `train_files` shards.
+
+    aged_eval: val/test also get pairs of feeds before `until` (as stale as test will be against all of
+    train, H-025) — an evaluation-only version, val/test only. pairs_version: reuse the pair table of
+    another version built with the same `until` (it holds val/test items)."""
     if train_from < until:
         raise ValueError(f"train_from {train_from} must not precede until {until}")
+    if aged_eval and "train" in splits:
+        raise ValueError("aged_eval versions are for val/test only; train rows use the normal version")
     pairs_dir = work_dir() / "covis" / version
     params = {"version": version, "kind": "covis", "until": until, "train_from": train_from,
               "train_files": train_files, "columns": COLUMNS, "decay": DECAY}
+    if aged_eval:
+        params["aged_eval"] = True
+    if pairs_version:
+        params["pairs_version"] = pairs_version
     pairs_dir.mkdir(parents=True, exist_ok=True)
     params_file = pairs_dir / "_params.json"
     if params_file.exists() and json.loads(params_file.read_text()) != params:
         raise ValueError(f"{pairs_dir} was built with {params_file.read_text()}; use a new version")
     params_file.write_text(json.dumps(params, indent=2))
-    if not (pairs_dir / "pairs.parquet").exists():
+    pairs_src = work_dir() / "covis" / (pairs_version or version)
+    if pairs_version:
+        source = json.loads((pairs_src / "_params.json").read_text())
+        if source["until"] != until or not (pairs_src / "pairs.parquet").exists():
+            raise ValueError(f"pairs_version {pairs_version}: needs a built pair table with until={until}")
+    elif not (pairs_dir / "pairs.parquet").exists():
         build_pairs(pairs_dir, train_files, until, train_from, workers)
     for split in splits:
         out = feature_dir(version, split)
@@ -297,11 +312,11 @@ def build_cache(version: str, until: str, train_from: str, train_files: int, spl
                 if not (out / f"{i:04d}.parquet").exists()]
         if not jobs:
             continue
-        kind = "until" if split == "train" else "full"
-        matrix_dir = pairs_dir / f"matrix_{kind}"
+        kind = "until" if split == "train" or aged_eval else "full"
+        served = ("train",) if split == "train" else ("val", "test")
+        matrix_dir = pairs_dir / (f"matrix_{kind}" if split == "train" or not aged_eval else "matrix_until_eval")
         if not (matrix_dir / "scale.json").exists():
-            served = ("train",) if split == "train" else ("val", "test")
-            covis = load_covis(pairs_dir, kind, until, key_items(train_files, msk_timestamp(train_from), served))
+            covis = load_covis(pairs_src, kind, until, key_items(train_files, msk_timestamp(train_from), served))
             logger.info(f"covis {kind}: matrix {covis.csc.shape}, nnz {covis.csc.nnz}")
             covis.save(matrix_dir)
             del covis

@@ -71,3 +71,11 @@ def test_item_stats_join_train_window_and_full_for_val(cache):
     assert train.frame.sort("feed_id", "item_id")["it_ctr"].to_list() == [1.0, None, 2.0, None]
     assert val.frame["it_ctr"].to_list() == [10.0, None]
     assert val.frame["it_n"].to_list() == [10.0, 0.0]  # unseen item: zero impressions, unknown CTR
+
+
+def test_eval_item_stats_until_gives_val_the_older_table(cache):
+    cfg = {"feature_version": "t", "context": False, "item_stats": True, "item_stats_until": "2026-09-15",
+           "train_from": "2026-09-17", "eval_item_stats_until": "2026-09-15"}
+    assert load_table("val", cfg).frame["it_ctr"].to_list() == [1.0, None]  # until table, not full (10.0)
+    train = load_table("train", cfg).frame.sort("feed_id", "item_id")
+    assert train["it_ctr"].to_list() == [1.0, None, 2.0, None]  # train rows unchanged
