@@ -1,15 +1,15 @@
 ---
 id: E-20261114-lgb-hard-negatives
 hypothesis: H-016     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-14
 baseline: E-20261113-lgb-item-stats
-decision: null           # accepted | rejected | inconclusive
+decision: rejected         # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.35546        # written by tools/train.py
+delta: -0.01606          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.01888, -0.01336] # written by tools/train.py
 ---
 
 # E-20261114-lgb-hard-negatives
@@ -37,9 +37,37 @@ PR #38). Сложность — средний внутрилентовый perc
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-14T13:52:23, commit `f22cdac`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261114-lgb-hard-negatives`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.35546** |
+| val NDCG@10 | 0.22630 |
+| val NDCG@30 | 0.28929 |
+| лучший шаг | 500 |
+| train: лент / строк | 251,726 / 7,948,174 |
+| признаков | 127 |
+| время обучения, с | 647 |
+| Δ к `E-20261113-lgb-item-stats` (95% CI) | -0.01606 [-0.01888, -0.01336] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5657 (2693), 21-50: 0.4066 (3286), 51-100: 0.3143 (3138), 101-300: 0.2414 (5306)
+- history: 0: 0.3615 (194), 1-63: 0.3760 (1760), 64-255: 0.3567 (8293), 256: 0.3441 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Отклонено.** Δ полного val NDCG к `E-20261113-lgb-item-stats` −0.0161 [−0.0189, −0.0134] — CI целиком ниже нуля,
+это самый большой проигрыш среди вариантов сэмплинга (H-020 «только просмотренные» дал −0.0051).
+Просели все срезы, сильнее всего длинные ленты: 101–300 — 0.2414 против 0.2714 у baseline, 51–100 — 0.3143
+против 0.3293; короткие ленты (5–20), где почти все негативы и так попадают в обучение, почти не изменились
+(0.5657 против 0.5697).
+
+Почему: половина негативов теперь — кандидаты с высокими `h_max`/`cos`, то есть с высокими значениями главных
+признаков. Модель видит «похожие, но некликнутые» вдвое чаще, чем в реальной ленте, и учится штрафовать
+высокую похожесть на историю — а на val (полные ленты) это основной сигнал релевантности. Сложность,
+определённая через сами признаки модели, смещает их распределение в train против распределения на инференсе.
+
+Дальше: майнинг негативов по признакам модели не продолжать. Если возвращаться к H-016 — только с малой долей
+трудных (≤ 5 из 40) или с весами, восстанавливающими исходное распределение; ожидание низкое, в очередь не ставлю.
