@@ -1,0 +1,13 @@
+split,field,min,max,n_unique,zero_share
+train,category_id,2,53,52,0.0
+train,history__event_type,1,10,10,0.0
+train,history__event_source,0,29,28,0.395193
+train,history__category_id,0,53,53,0.000029
+val,category_id,2,53,52,0.0
+val,history__event_type,1,10,10,0.0
+val,history__event_source,0,19,19,0.441918
+val,history__category_id,0,53,53,0.00004
+test,category_id,2,53,52,0.0
+test,history__event_type,1,10,10,0.0
+test,history__event_source,0,22,21,0.442618
+test,history__category_id,0,53,53,0.000053

@@ -1,0 +1,20 @@
+# Data analysis configuration.
+
+# Paths are relative to the repository root unless absolute.
+data_dir: hack_materials/dataset/competition
+work_dir: ../work
+output_dir: analysis/outputs
+
+features_version: v1
+model_run: E-20261113-lgb-hist-v1
+
+# Sampling
+train_shards: 40          # 40/512 train shards for detailed train statistics
+sample_candidates: 1000000
+sample_feeds: 20000
+embedding_sample: 1000000
+pca_sample: 100000
+seed: 42
+
+# Report
+report_title: "Avito ML Cup 2026 — data analysis"
