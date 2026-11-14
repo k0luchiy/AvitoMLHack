@@ -16,6 +16,7 @@ import polars as pl
 
 from ..core.paths import feature_dir, run_dir
 from .context import add_context
+from .covis import covis_train_from
 from .item_stats import item_stats_table, msk_timestamp
 
 KEYS = ["feed_id", "timestamp", "user_id", "item_id"]
@@ -222,6 +223,12 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean
     if not files:
         raise FileNotFoundError(f"No cached features in {folder}: run tools/build_features.py")
     extra_dirs = [feature_dir(v, split) for v in data_cfg.get("extra_feature_versions") or []]
+    if is_train:
+        for version in data_cfg.get("extra_feature_versions") or []:
+            first = covis_train_from(version)
+            if first and (not data_cfg.get("train_from") or data_cfg["train_from"] < first):
+                raise ValueError(f"{version}: co-visitation for train rows only from {first} "
+                                 f"(data.train_from={data_cfg.get('train_from')}); earlier rows are NaN")
 
     stats = None
     if data_cfg.get("item_stats"):
