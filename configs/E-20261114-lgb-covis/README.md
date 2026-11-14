@@ -1,15 +1,15 @@
 ---
 id: E-20261114-lgb-covis
 hypothesis: H-023     # from HYPOTHESES.md
-status: draft            # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-14
 baseline: E-20261113-lgb-item-stats
-decision: null           # accepted | rejected | inconclusive
+decision: accepted       # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.37711        # written by tools/train.py
+delta: 0.00559           # written by tools/train.py (vs baseline)
+delta_ci95: [0.00337, 0.00798] # written by tools/train.py
 ---
 
 # E-20261114-lgb-covis
@@ -39,9 +39,40 @@ H-023 — Совместные просмотры из историй train (к�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-14T19:45:31, commit `40baa71`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261114-lgb-covis`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37711** |
+| val NDCG@10 | 0.25127 |
+| val NDCG@30 | 0.32012 |
+| лучший шаг | 600 |
+| train: лент / строк | 251,726 / 7,948,174 |
+| признаков | 136 |
+| время обучения, с | 571 |
+| Δ к `E-20261113-lgb-item-stats` (95% CI) | +0.00559 [+0.00337, +0.00798] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5795 (2693), 21-50: 0.4146 (3286), 51-100: 0.3383 (3138), 101-300: 0.2741 (5306)
+- history: 0: 0.3720 (194), 1-63: 0.3938 (1760), 64-255: 0.3795 (8293), 256: 0.3655 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Принято.** Δ +0.0056 [+0.0034, +0.0080] к item-stats — выше цели +0.003, нижняя граница CI > 0. Одна модель
+(0.3771) лучше принятой смеси `E-20261113-blend-stats-feeds-posbias` (0.3742) и всех прежних экспериментов.
+Эффект больше, чем в диагностике (+0.0039 на 35 тыс. лент), несмотря на исключение `user_id = 0`.
+
+- Прирост во всех срезах, кроме лент без истории (194 ленты, там признаков нет: 0.386 → 0.372, шум).
+  Сильнее всего — ленты 51–100 кандидатов (+0.009) и короткие истории 1–63 (+0.009).
+- Лучший шаг 600 против 300 у baseline: модель находит больше полезных разбиений.
+- Покрытие строк ненулевым `cf_sum`: train 28.4%, val 21.0%, test 18.1% — на test признак беднее, ожидаем
+  прирост на test меньше, чем на val (H-025: статистики стареют).
+- Память: с 9 новыми колонками загрузка 170 шардов в 6 потоков упала по OOM, с `data.load_threads=3` пик в норме
+  (строки те же). Сборка кэша `cf1`: проход по парам ~1 мин, матрицы ~10 мин, 170 шардов train ~80 мин.
+
+Дальше (отдельными экспериментами, как в H-023): модель с `cf1` в смесь H-018 и CatBoost на тех же признаках;
+перенос на схему more-feeds (нужен кэш `cf1` для шардов 170–339); абляции (вес соседства в истории, расширенная
+история пользователя); H-025 для признаков `cf_*`. Сабмит собран: `$AVITO_WORK_DIR/submissions/E-20261114-lgb-covis.parquet`
+(не загружен).
