@@ -1,11 +1,11 @@
 ---
 id: E-20261114-cb-yetirank
 hypothesis: H-008     # from HYPOTHESES.md
-status: running          # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-14
 baseline: E-20261113-lgb-item-stats
-decision: null           # accepted | rejected | inconclusive
+decision: accepted         # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
 val_ndcg: 0.37236        # written by tools/train.py
 delta: 0.00084           # written by tools/train.py (vs baseline)
@@ -58,4 +58,14 @@ _Обновлено автоматически: 2026-11-14T15:12:12, commit `4da
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Принято по заранее заданному критерию одиночной модели** (Δ ≥ 0): val NDCG **0.37236**, к
+`E-20261113-lgb-item-stats` +0.00084 [−0.00114, +0.00306] — это лучшая одиночная модель на сегодня, но
+разница с LightGBM в пределах шума. Все срезы на уровне baseline или чуть выше.
+
+- Рост медленный и до конца: лучший шаг 1400 из 1500 (+0.0003 за последние 200 деревьев) — потолок не достигнут,
+  больше деревьев или lr выше могли бы добавить немного. Обучение 58 мин против ~8 мин у LightGBM.
+- Ранговая корреляция с LightGBM-участниками 0.972–0.975 — столько же, сколько у них между собой (0.974–0.977):
+  другое семейство бустинга на тех же признаках ошибается почти так же. Поэтому в смеси прироста нет —
+  см. `E-20261114-blend-4-cb`. **Главная часть H-008 (прирост смеси) не подтверждена.**
+- Использование: CatBoost можно ставить вместо одного LightGBM-участника, но не ждать от него разнообразия.
+  Разнообразие даёт только модель на другом входе (сеть: корреляция 0.93), а не другой бустинг.
