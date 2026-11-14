@@ -20,7 +20,7 @@ from .. import models as _models  # noqa: F401  (registers models)
 from ..core.config import Config
 from ..core.paths import REPO_ROOT, run_dir
 from ..core.registry import HOOKS, MODELS
-from ..features.tabular import load_table
+from ..features.tabular import load_table, pos_averaged
 from ..metrics import ndcg_per_feed, ndcg_report, paired_bootstrap
 from ..tracking.hypotheses import update as update_hypotheses
 from .report import update_readme
@@ -35,8 +35,10 @@ def git_state() -> dict:
 
 
 class Runner:
-    def __init__(self, cfg: Config, out: Path, val_X: np.ndarray, val_y: np.ndarray, val_feed: np.ndarray, hooks):
+    def __init__(self, cfg: Config, out: Path, val_X: np.ndarray, val_y: np.ndarray, val_feed: np.ndarray, hooks,
+                 predict_wrap=None):
         self.cfg, self.run_dir = cfg, out
+        self.predict_wrap = predict_wrap  # e.g. averaging over inference positions (H-007)
         self.val_X, self.val_y, self.val_feed = val_X, val_y, val_feed
         self.hooks = sorted(hooks, key=lambda h: h.priority)
         self.best = {"metric": -np.inf, "step": 0, "metrics": {}}
@@ -48,7 +50,7 @@ class Runner:
         self.monitor = cfg.get("evaluation", {}).get("monitor", "ndcg")
 
     def evaluate(self, step: int, predict_fn) -> dict:
-        pred = predict_fn(self.val_X)
+        pred = (self.predict_wrap(predict_fn) if self.predict_wrap else predict_fn)(self.val_X)
         metrics = ndcg_report(self.val_feed, pred, self.val_y)
         if metrics[self.monitor] > self.best["metric"]:
             self.best = {"metric": metrics[self.monitor], "step": step, "metrics": metrics}
@@ -127,7 +129,8 @@ def train(cfg: Config) -> dict:
     logger.info(f"train {train_shape}, val {val_table.frame.shape}, {len(features)} features, "
                 f"X {X.nbytes / 1e9:.1f} GB, loaded in {time.time() - started:.0f}s")
     val_frame = val_table.frame
-    runner = Runner(cfg, out, val_table.X, val_table.y, val_table.feed, [HOOKS.build(h) for h in cfg.hooks])
+    runner = Runner(cfg, out, val_table.X, val_table.y, val_table.feed, [HOOKS.build(h) for h in cfg.hooks],
+                    predict_wrap=lambda fn: pos_averaged(fn, features, cfg.data))
     for hook in runner.hooks:
         hook.before_run(runner)
 
