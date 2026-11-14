@@ -117,7 +117,12 @@ def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, s
     if neg_per_feed:
         noise = pl.Series("_r", np.random.default_rng(seed).random(len(frame)), dtype=pl.Float32)
         viewed = data_cfg.get("neg_viewed_margin")
-        if viewed is None:
+        n_hard = data_cfg.get("neg_hard_per_feed") or 0
+        if n_hard and viewed is not None:
+            raise ValueError("data.neg_hard_per_feed and data.neg_viewed_margin are exclusive")
+        if n_hard:
+            frame = frame.with_columns(noise).filter(_hard_negative_keep(n_hard, neg_per_feed, data_cfg)).drop("_r")
+        elif viewed is None:
             frame = frame.with_columns(noise).filter(
                 (pl.col("target") == 1) | (pl.col("_r").rank("ordinal").over(["feed_id", "target"]) <= neg_per_feed)
             ).drop("_r")
@@ -132,6 +137,23 @@ def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, s
             rank = pl.when(pl.col("_v")).then(pl.col("_r")).otherwise(2.0).rank("ordinal").over(["feed_id", "target"])
             frame = frame.filter((pl.col("target") == 1) | (pl.col("_v") & (rank <= neg_per_feed))).drop("_r", "_v")
     return frame
+
+
+def _hard_negative_keep(n_hard: int, neg_per_feed: int, data_cfg) -> pl.Expr:
+    """H-016: all positives + up to `n_hard` hardest negatives + random negatives up to `neg_per_feed`.
+
+    Hardness = mean of the in-feed percentile ranks (context `<col>_rk`, full feed) of
+    `data.neg_hard_columns` — no label and no model score. Ties are broken by the shard's
+    noise column `_r` (seeded). Negatives without any hardness value are never "hard"; when a feed
+    has fewer hard candidates, the random part fills up to the same total limit."""
+    columns = [f"{c}_rk" for c in data_cfg.get("neg_hard_columns") or ["h_max", "cos"]]
+    neg = pl.col("target") == 0
+    hardness = pl.mean_horizontal(columns)  # nulls ignored; null when all are null
+    key = pl.when(neg & hardness.is_not_null()).then(-hardness.cast(pl.Float64) + pl.col("_r").cast(pl.Float64) * 1e-7)
+    hard = neg & (key.rank("ordinal").over("feed_id") <= n_hard).fill_null(False)
+    n_taken = hard.cast(pl.Int32).sum().over("feed_id")
+    rest = pl.when(neg & ~hard).then(pl.col("_r")).otherwise(2.0).rank("ordinal").over("feed_id")
+    return (pl.col("target") == 1) | hard | (neg & ~hard & (rest <= neg_per_feed - n_taken))
 
 
 def _features(columns: list[str], data_cfg: dict) -> list[str]:
