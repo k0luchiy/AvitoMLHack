@@ -48,10 +48,20 @@ def _merge(base: dict, child: dict) -> dict:
         if isinstance(value, dict) and isinstance(out.get(key), dict) and not value.get("_delete_", False):
             out[key] = _merge(out[key], value)
         else:
-            if isinstance(value, dict):
+            if isinstance(value, dict) and isinstance(out.get(key), dict):
                 value = {k: v for k, v in value.items() if k != "_delete_"}
+            # with nothing to replace yet, `_delete_` is kept so it still applies when this file is
+            # itself a base of another config; load_config strips the leftovers
             out[key] = copy.deepcopy(value)
     return out
+
+
+def _strip_delete(node):
+    if isinstance(node, dict):
+        return {k: _strip_delete(v) for k, v in node.items() if k != "_delete_"}
+    if isinstance(node, list):
+        return [_strip_delete(v) for v in node]
+    return node
 
 
 def _read(path: Path) -> dict:
@@ -70,7 +80,7 @@ def _read(path: Path) -> dict:
 def load_config(path: str | Path, overrides: list[str] | None = None) -> Config:
     """Load a config file and apply CLI overrides like `model.params.learning_rate=0.1`."""
     path = Path(path).resolve()
-    cfg = _read(path)
+    cfg = _strip_delete(_read(path))
     for item in overrides or []:
         key, value = item.split("=", 1)
         node = cfg
