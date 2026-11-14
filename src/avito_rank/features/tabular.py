@@ -236,7 +236,9 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean
         if is_train and (not data_cfg.get("train_from") or data_cfg["train_from"] < until):
             raise ValueError(f"item stats until {until}: train rows must start at or after it "
                              f"(data.train_from={data_cfg.get('train_from')}), else they see their own labels")
-        stats = item_stats_table("until" if is_train else "full", until)
+        aged = data_cfg.get("eval_item_stats_until")  # H-025: val/test stats as stale as test's
+        stats = item_stats_table("until", until) if is_train else (
+            item_stats_table("until", aged) if aged else item_stats_table("full", until))
 
     neg = data_cfg.get("neg_per_feed", 0) if is_train else 0
     dates = _date_filter(data_cfg) if is_train else None

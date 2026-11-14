@@ -120,6 +120,12 @@ uv run python tools/predict.py configs/E-.../config.py        # сабмит в 
 Подключается `data.extra_feature_versions=["cf1"]`, загрузчик требует `data.train_from >= --train-from`.
 Матрица пар хранится в `$AVITO_WORK_DIR/covis/<version>/` (`.npy`, рабочие процессы читают её через memmap).
 
+**Состаренный val (H-025).** На test статистики по train старше, чем на val (7–10 дней против 3–5). Чтобы оценить
+модель так, как её увидит test, val пересчитывается без переобучения: `tools/predict.py <config> --split val
+--output <файл> --set data.eval_item_stats_until=2026-09-15 'data.extra_feature_versions=["cf1-aged"]'`
+(версия `cf1-aged` — `tools/build_covis.py --version cf1-aged --pairs-version cf1 --aged-eval --splits val test`),
+затем `tools/compare_val.py A.parquet B.parquet` — парный бутстреп по лентам val.
+
 **Память.** Train грузится «экономно» (`load_table(..., lean=True)`): матрица float32 заполняется по шардам,
 и колонки признаков шарда освобождаются сразу после копирования, так что полная таблица признаков и матрица
 не лежат в памяти одновременно. Порядок строк тот же, что у обычной загрузки (проверяется тестом).

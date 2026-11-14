@@ -89,3 +89,15 @@ def test_loader_rejects_train_rows_without_covis(built, tmp_path):
     cfg = {"feature_version": "v", "extra_feature_versions": ["cf"], "context": False, "train_from": "2026-09-16"}
     with pytest.raises(ValueError, match="co-visitation"):
         load_table("train", cfg)
+
+
+def test_aged_eval_version_gives_val_only_pairs_before_until(built):
+    aged = built.parent / "cf-aged"
+    build_cache("cf-aged", "2026-09-15", "2026-09-17", train_files=1, splits=("val", "test"), workers=1,
+                aged_eval=True, pairs_version="cf")
+    val = pl.read_parquet(aged / "val" / "0000.parquet").sort("item_id")
+    # until matrix: users 5 {1, 2} and 6 {1, 3}; pairs (5, 3) and (6, 4) appear after 15.09
+    assert val["cf_sum"].to_list() == pytest.approx([0.5 * 1e6 / 2, 0.0])
+    assert json.loads((aged / "val" / "_manifest.json").read_text())["aged_eval"] is True
+    with pytest.raises(ValueError, match="val/test only"):
+        build_cache("cf-aged2", "2026-09-15", "2026-09-17", train_files=1, aged_eval=True, pairs_version="cf")
