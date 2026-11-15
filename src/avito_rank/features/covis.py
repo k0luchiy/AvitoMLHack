@@ -68,13 +68,14 @@ def _pair_job(job):
     return batch
 
 
-def key_items(train_files: int, train_from_ts: int, splits=("val", "test", "train")) -> pl.Series:
-    """Items that can be looked up: candidates and history items of the given splits (train: its window)."""
+def key_items(train_files: int, train_from_ts: int, splits=("val", "test", "train"), train_start: int = 0) -> pl.Series:
+    """Items that can be looked up: candidates and history items of the given splits (train: the window of
+    shards [train_start, train_files))."""
     frames = []
     for split in splits:
         files = impression_files(split)
         if split == "train":
-            files = files[:train_files]
+            files = files[train_start:train_files]
         scan = pl.scan_parquet(files)
         if split == "train":
             scan = scan.filter(pl.col("timestamp") >= train_from_ts)
@@ -272,6 +273,10 @@ def _cache_job(job) -> tuple[str, float]:
     return target, time.time() - started
 
 
+def _shard_index(target: str) -> int:
+    return int(Path(target).stem)
+
+
 def build_cache(version: str, until: str, train_from: str, train_files: int, splits=("val", "test", "train"),
                 workers: int = 3, aged_eval: bool = False, pairs_version: str | None = None) -> Path:
     """Feature version `version` for the given splits; train covers the first `train_files` shards.
@@ -292,16 +297,23 @@ def build_cache(version: str, until: str, train_from: str, train_files: int, spl
         params["pairs_version"] = pairs_version
     pairs_dir.mkdir(parents=True, exist_ok=True)
     params_file = pairs_dir / "_params.json"
-    if params_file.exists() and json.loads(params_file.read_text()) != params:
-        raise ValueError(f"{pairs_dir} was built with {params_file.read_text()}; use a new version")
+    rebuild = not (pairs_dir / "pairs.parquet").exists()
+    if params_file.exists():
+        previous = json.loads(params_file.read_text())
+        if {k: v for k, v in previous.items() if k != "train_files"} != {k: v for k, v in params.items() if k != "train_files"}:
+            raise ValueError(f"{pairs_dir} was built with {params_file.read_text()}; use a new version")
+        # More train shards: the pair table is rebuilt for a larger item set. Features do not depend on which
+        # items the table keeps (only the looked-up ones matter), so shards already built stay valid.
+        rebuild = rebuild or previous["train_files"] < train_files
+        params["train_files"] = max(previous["train_files"], train_files)
     params_file.write_text(json.dumps(params, indent=2))
     pairs_src = work_dir() / "covis" / (pairs_version or version)
     if pairs_version:
         source = json.loads((pairs_src / "_params.json").read_text())
         if source["until"] != until or not (pairs_src / "pairs.parquet").exists():
             raise ValueError(f"pairs_version {pairs_version}: needs a built pair table with until={until}")
-    elif not (pairs_dir / "pairs.parquet").exists():
-        build_pairs(pairs_dir, train_files, until, train_from, workers)
+    elif rebuild:
+        build_pairs(pairs_dir, params["train_files"], until, train_from, workers)
     for split in splits:
         out = feature_dir(version, split)
         out.mkdir(parents=True, exist_ok=True)
@@ -314,9 +326,14 @@ def build_cache(version: str, until: str, train_from: str, train_files: int, spl
             continue
         kind = "until" if split == "train" or aged_eval else "full"
         served = ("train",) if split == "train" else ("val", "test")
-        matrix_dir = pairs_dir / (f"matrix_{kind}" if split == "train" or not aged_eval else "matrix_until_eval")
+        if split == "train":  # matrix over the items of the shards still to build
+            lo, hi = min(_shard_index(j[1]) for j in jobs), max(_shard_index(j[1]) for j in jobs) + 1
+            matrix_dir, keys = pairs_dir / f"matrix_until_{lo:04d}-{hi:04d}", (hi, lo)
+        else:
+            matrix_dir = pairs_dir / ("matrix_until_eval" if aged_eval else f"matrix_{kind}")
+            keys = (train_files, 0)
         if not (matrix_dir / "scale.json").exists():
-            covis = load_covis(pairs_src, kind, until, key_items(train_files, msk_timestamp(train_from), served))
+            covis = load_covis(pairs_src, kind, until, key_items(keys[0], msk_timestamp(train_from), served, keys[1]))
             logger.info(f"covis {kind}: matrix {covis.csc.shape}, nnz {covis.csc.nnz}")
             covis.save(matrix_dir)
             del covis
