@@ -15,6 +15,8 @@ data = dict(
     train_until=None,        # train only: keep feeds before this MSK date
     item_stats=False,        # join train-only item statistics (tools/build_item_stats.py)
     item_stats_until="2026-09-15",  # train rows see stats of feeds before it; needs train_from >= it
+    user_cat_stats=False,    # join user x category stats of train impressions (H-012, tools/build_user_cat_stats.py)
+    user_cat_stats_until=None,  # None = item_stats_until; train rows must start at or after it
     eval_item_stats_until=None,  # val/test only: stats of feeds before this date instead of all train (H-025)
     load_threads=None,       # shards loaded in parallel (None = 6); fewer lowers the peak memory, rows are the same
     stack_from=[],           # val/test only (cv runs): scores of earlier experiments as features stack__<id>

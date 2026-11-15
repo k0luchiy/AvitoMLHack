@@ -18,6 +18,7 @@ from ..core.paths import feature_dir, run_dir
 from .context import add_context
 from .covis import covis_train_from
 from .item_stats import item_stats_table, msk_timestamp
+from .user_cat_stats import user_cat_stats_table
 
 KEYS = ["feed_id", "timestamp", "user_id", "item_id"]
 LABELS = ["target", "pos"]
@@ -102,7 +103,7 @@ def _join_extra_versions(frame: pl.DataFrame, path, extra_dirs: list) -> pl.Data
 
 def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, seed: int,
                 dates: pl.Expr | None = None, stacked: pl.DataFrame | None = None,
-                extra_dirs: list | None = None) -> pl.DataFrame:
+                extra_dirs: list | None = None, user_cat: pl.DataFrame | None = None) -> pl.DataFrame:
     frame = pl.read_parquet(path)
     if extra_dirs:
         frame = _join_extra_versions(frame, path, extra_dirs)
@@ -111,6 +112,8 @@ def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, s
     if stats is not None:
         frame = frame.join(stats, on="item_id", how="left", maintain_order="left").with_columns(
             pl.col("it_n", "it_pos").fill_null(0.0))  # unseen in the window = zero impressions
+    if user_cat is not None:  # H-012; unknown user (0) or unseen pair -> nulls
+        frame = frame.join(user_cat, on=["user_id", "category_id"], how="left", maintain_order="left")
     if stacked is not None:
         frame = frame.join(stacked, on=["feed_id", "item_id"], how="left", maintain_order="left")
     if data_cfg.get("context", True):
@@ -240,11 +243,26 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean
         stats = item_stats_table("until", until) if is_train else (
             item_stats_table("until", aged) if aged else item_stats_table("full", until))
 
+    user_cat = None
+    if data_cfg.get("user_cat_stats"):
+        until = data_cfg.get("user_cat_stats_until") or data_cfg["item_stats_until"]
+        if is_train and (not data_cfg.get("train_from") or data_cfg["train_from"] < until):
+            raise ValueError(f"user x category stats until {until}: train rows must start at or after it "
+                             f"(data.train_from={data_cfg.get('train_from')}), else they see their own labels")
+        user_cat = user_cat_stats_table("until" if is_train else "full", until)
+        # once per load: key dtypes of the cache, and only the users of these shards (the table has ~3e7 rows)
+        schema = pl.read_parquet_schema(files[0])
+        users = pl.scan_parquet(files).select(pl.col("user_id").unique()).collect()
+        user_cat = user_cat.with_columns(pl.col("user_id").cast(schema["user_id"]),
+                                         pl.col("category_id").cast(schema["category_id"])) \
+            .join(users, on="user_id", how="semi")
+
     neg = data_cfg.get("neg_per_feed", 0) if is_train else 0
     dates = _date_filter(data_cfg) if is_train else None
     with ThreadPoolExecutor(data_cfg.get("load_threads") or threads) as pool:  # fewer = lower peak memory, same rows
         parts = list(pool.map(
-            lambda a: _load_shard(a[1], data_cfg, stats, neg, seed + a[0], dates, stacked, extra_dirs), enumerate(files)))
+            lambda a: _load_shard(a[1], data_cfg, stats, neg, seed + a[0], dates, stacked, extra_dirs, user_cat),
+            enumerate(files)))
 
     if not is_train and data_cfg.get("pos_feature", False):
         # Position debiasing: train learns the effect of the shown position from real `pos`;
