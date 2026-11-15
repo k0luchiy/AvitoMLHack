@@ -120,6 +120,11 @@ uv run python tools/predict.py configs/E-.../config.py        # сабмит в 
 Подключается `data.extra_feature_versions=["cf1"]`, загрузчик требует `data.train_from >= --train-from`.
 Матрица пар хранится в `$AVITO_WORK_DIR/covis/<version>/` (`.npy`, рабочие процессы читают её через memmap).
 
+**Пользователь × категория (H-012).** `tools/build_user_cat_stats.py --until 2026-09-15` строит по показам train
+(с метками) таблицы `$AVITO_WORK_DIR/user_cat_stats/until_<дата>.parquet` (строки train) и `full.parquet` (val/test):
+показы, CTR пользователя в категории со сглаживанием к его CTR, отношение к его CTR, доля категории в его показах.
+Подключается `data.user_cat_stats=True`; holdout как у item-статистик (`data.train_from` ≥ даты, проверяется).
+
 **Состаренный val (H-025).** На test статистики по train старше, чем на val (7–10 дней против 3–5). Чтобы оценить
 модель так, как её увидит test, val пересчитывается без переобучения: `tools/predict.py <config> --split val
 --output <файл> --set data.eval_item_stats_until=2026-09-15 'data.extra_feature_versions=["cf1-aged"]'`
