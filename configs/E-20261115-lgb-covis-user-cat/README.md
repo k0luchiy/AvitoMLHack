@@ -1,15 +1,15 @@
 ---
 id: E-20261115-lgb-covis-user-cat
 hypothesis: H-012     # from HYPOTHESES.md
-status: draft            # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-15
 baseline: E-20261114-lgb-covis
-decision: null           # accepted | rejected | inconclusive
+decision: inconclusive   # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.37514        # written by tools/train.py
+delta: -0.00197          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00414, 7e-05] # written by tools/train.py
 ---
 
 # E-20261115-lgb-covis-user-cat
@@ -35,9 +35,33 @@ H-012 — Статистики «пользователь × категория�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-15T17:01:17, commit `fcc3f7e`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261115-lgb-covis-user-cat`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37514** |
+| val NDCG@10 | 0.24915 |
+| val NDCG@30 | 0.31822 |
+| лучший шаг | 200 |
+| train: лент / строк | 251,726 / 7,948,174 |
+| признаков | 145 |
+| время обучения, с | 469 |
+| Δ к `E-20261114-lgb-covis` (95% CI) | -0.00197 [-0.00414, +0.00007] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5715 (2693), 21-50: 0.4161 (3286), 51-100: 0.3360 (3138), 101-300: 0.2733 (5306)
+- history: 0: 0.3628 (194), 1-63: 0.3878 (1760), 64-255: 0.3784 (8293), 256: 0.3640 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Inconclusive по критерию** (верхняя граница CI +0.0001), **на деле — минус, признаки не использовать.** val 0.3751,
+Δ к `E-20261114-lgb-covis` −0.0020 [−0.0041, +0.0001]; лучший шаг 200 против 600 — модель раньше начинает
+переобучаться. Хуже почти во всех срезах, сильнее всего в коротких лентах (5–20 кандидатов −0.008) и лентах с короткой
+историей или без неё (−0.006…−0.009), то есть там, где статистики пользователя заменяют историю. Доля признаков в gain — 0.6%.
+
+Малое обучение на 24 шардах показало +0.0016 [−0.0008, +0.0039] — в обратную сторону. Вероятно, та же причина, что у `it_n`
+и популярности в историях: CTR пользователя в категории считается по показам прод-ранкера и связан с меткой в train
+(позиции 2–4 дня назад) иначе, чем в val. Малая проверка (35 тыс. лент) годится, чтобы отсеивать идеи, но не чтобы их
+принимать: её CI ±0.0025.
