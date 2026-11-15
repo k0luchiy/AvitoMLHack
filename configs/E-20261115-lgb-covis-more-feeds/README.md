@@ -1,15 +1,15 @@
 ---
 id: E-20261115-lgb-covis-more-feeds
 hypothesis: H-009     # from HYPOTHESES.md
-status: draft            # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-15
 baseline: E-20261114-lgb-covis
-decision: null           # accepted | rejected | inconclusive
+decision: inconclusive   # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.37783        # written by tools/train.py
+delta: 0.00072           # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00136, 0.0027] # written by tools/train.py
 ---
 
 # E-20261115-lgb-covis-more-feeds
@@ -35,9 +35,34 @@ CI < 0 — rejected.
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-15T16:40:16, commit `dd86071`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261115-lgb-covis-more-feeds`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37783** |
+| val NDCG@10 | 0.25258 |
+| val NDCG@30 | 0.32189 |
+| лучший шаг | 900 |
+| train: лент / строк | 504,055 / 6,529,894 |
+| признаков | 136 |
+| время обучения, с | 789 |
+| Δ к `E-20261114-lgb-covis` (95% CI) | +0.00072 [-0.00136, +0.00270] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5745 (2693), 21-50: 0.4198 (3286), 51-100: 0.3375 (3138), 101-300: 0.2759 (5306)
+- history: 0: 0.3790 (194), 1-63: 0.3925 (1760), 64-255: 0.3800 (8293), 256: 0.3672 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Inconclusive** (CI включает 0): val 0.3778, Δ к `E-20261114-lgb-covis` +0.0007 [−0.0014, +0.0027]. Та же картина,
+что у item-stats без совместных просмотров (+0.0011 [−0.0009, +0.0032]): вдвое больше лент немного помогают, но не
+значимо; лучший шаг 600 → 900. Схема на 170 шардах остаётся основной (вдвое дешевле: кэш `cf1` +85 мин, обучение 16 мин).
+
+Разведка на val (не решение, веса не подбирались): добавить модель пятым участником `E-20261114-blend-covis` — 0.3798,
++0.0004 [−0.0003, +0.0012]; заменить ею `lgb-covis` или `lgb-covis-s2` — +0.0001…+0.0004. Отдельный эксперимент
+смеси не запускаем. Тестовые предсказания построены.
+
+Вывод для H-021 (обучение на всех днях train): «разнообразия лент» модели не хватает слабо — вдвое больше лент тех же
+дней дают ≤ +0.001.
