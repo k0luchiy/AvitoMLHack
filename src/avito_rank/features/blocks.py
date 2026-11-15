@@ -2,6 +2,7 @@
 renaming a column requires a new feature version."""
 import numpy as np
 
+from ..core.paths import work_dir
 from ..core.registry import FEATURES
 from .base import DECAY, EPS, FeatureBlock, FeedContext
 
@@ -194,3 +195,23 @@ class HistoryUnique(FeatureBlock):
         out["u_argmax_pos"] = unique[best].astype(np.float32)
         out["u_argmax_reps"] = reps[best].astype(np.float32)
         return out
+
+
+@FEATURES.register("embedding_pca")
+class EmbeddingPCA(FeatureBlock):
+    def __init__(self):
+        path = work_dir() / "features" / "embedding_pca_v1.npz"
+        if not path.exists():
+            raise FileNotFoundError(f"{path}: run tools/fit_embedding_pca.py first")
+        data = np.load(path)
+        self.components = data["components"].astype(np.float32)
+        self.mean = data["mean"].astype(np.float32)
+
+    def compute(self, ctx: FeedContext):
+        candidates = (ctx.cand_unit - self.mean) @ self.components.T
+        user = ctx.user / max(ctx.user_norm, EPS)
+        user = (user - self.mean) @ self.components.T
+        return {
+            f"pca_prod_{index:02d}": candidates[:, index] * user[index]
+            for index in range(len(self.components))
+        }
