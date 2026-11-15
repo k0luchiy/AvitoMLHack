@@ -101,3 +101,41 @@ def test_aged_eval_version_gives_val_only_pairs_before_until(built):
     assert json.loads((aged / "val" / "_manifest.json").read_text())["aged_eval"] is True
     with pytest.raises(ValueError, match="val/test only"):
         build_cache("cf-aged2", "2026-09-15", "2026-09-17", train_files=1, aged_eval=True, pairs_version="cf")
+
+
+def test_extending_train_shards_keeps_built_shards_and_matches_a_fresh_build(tmp_path, monkeypatch):
+    d = {day: msk_timestamp(f"2026-09-{day}") + 3600 for day in (10, 11, 18, 23, 27)}
+    shards = [
+        [(1, d[10], 5, [7], [1, 2]), (2, d[18], 5, [3], [1])],
+        # item 9 is looked up only for a window row of this shard; user 8 links it to 3
+        [(3, d[11], 6, [7], [1, 3, 9]), (5, d[11], 8, [7], [9, 3]), (4, d[18], 6, [9, 2], [3])],
+    ]
+    val = [(10, d[23], 7, [3], [1])]
+    test = [(20, d[27], 8, [2], [1])]
+
+    def make(root):
+        for i, feeds in enumerate(shards):
+            folder = root / "data" / "train" / "impressions"
+            folder.mkdir(parents=True, exist_ok=True)
+            schema = {"feed_id": pl.Int32, "timestamp": pl.Int32, "user_id": pl.Int32,
+                      "item_id": pl.List(pl.Int32), "history__item_id": pl.List(pl.Int32)}
+            pl.DataFrame(feeds, schema=schema, orient="row").write_parquet(folder / f"part-{i}.parquet")
+        _raw(root / "data" / "val" / "impressions", val)
+        _raw(root / "data" / "test" / "impressions", test)
+
+    for name in ("grow", "fresh"):
+        make(tmp_path / name)
+    monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "grow" / "data"))
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "grow" / "work"))
+    build_cache("cf", "2026-09-15", "2026-09-17", train_files=1, workers=1)
+    first = pl.read_parquet(tmp_path / "grow/work/features/cf/train/0000.parquet")
+    build_cache("cf", "2026-09-15", "2026-09-17", train_files=2, workers=1)
+    grown = [pl.read_parquet(tmp_path / f"grow/work/features/cf/train/{i:04d}.parquet") for i in (0, 1)]
+    assert grown[0].equals(first)
+    monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "fresh" / "data"))
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "fresh" / "work"))
+    build_cache("cf", "2026-09-15", "2026-09-17", train_files=2, workers=1)
+    for i in (0, 1):
+        assert grown[i].equals(pl.read_parquet(tmp_path / f"fresh/work/features/cf/train/{i:04d}.parquet"))
+    assert grown[1].filter(pl.col("item_id") == 9)["cf_sum"].item() > 0  # needs the rebuilt pair table
+    assert json.loads((tmp_path / "grow/work/covis/cf/_params.json").read_text())["train_files"] == 2
