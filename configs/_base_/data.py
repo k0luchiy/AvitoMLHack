@@ -9,6 +9,7 @@ data = dict(
     neg_hard_per_feed=0,     # train only: of neg_per_feed, up to N hardest by mean in-feed rank of neg_hard_columns (H-016)
     neg_hard_columns=["h_max", "cos"],  # need context features (<col>_rk) for these columns
     neg_viewed_margin=None,  # train only: negatives only with pos <= last click pos + margin (None = whole feed)
+    feed_weight=None,        # None | "balanced" | "sqrt": per-feed total sample weight (LGBM regular runs)
     context=True,            # in-feed rank / deviation features
     context_columns=None,    # None = avito_rank.features.context.DEFAULT_COLUMNS
     train_from=None,         # train only: keep feeds from this MSK date ("2026-09-17"), whole feeds
