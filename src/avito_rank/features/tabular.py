@@ -25,6 +25,8 @@ LABELS = ["target", "pos"]
 # Never model inputs: IDs (in train the item_id rank inside a feed correlates with
 # the shown position, a train-only artifact), labels and timestamps.
 NON_FEATURES = set(KEYS + LABELS + ["item_id__embedding_idx"])
+COUNT_RATIO_COLUMNS = [*(f"h_cnt_t{t}" for t in range(1, 11)), "h_n06", "h_n08", "h_n09",
+                       "u_n", "s1_cnt16", "s1_cnt64", "cat_cnt16"]
 
 
 @dataclass
@@ -55,6 +57,19 @@ class Table:
     @property
     def keys(self) -> pl.DataFrame:
         return self.frame.select("feed_id", "item_id")
+
+
+def add_count_ratios(frame: pl.DataFrame) -> pl.DataFrame:
+    """History counts normalized by the number of history events (0 when the history is empty)."""
+    if "hist_len" not in frame.columns:
+        raise ValueError("count_ratios needs the hist_len column from the history feature cache")
+    denominator = pl.col("hist_len").clip(1, None)
+    expressions = [
+        (pl.col(c) / denominator).cast(pl.Float32).alias(f"{c}_frac")
+        for c in COUNT_RATIO_COLUMNS
+        if c in frame.columns
+    ]
+    return frame.with_columns(expressions)
 
 
 def _date_filter(data_cfg) -> pl.Expr | None:
@@ -116,6 +131,8 @@ def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, s
         frame = frame.join(user_cat, on=["user_id", "category_id"], how="left", maintain_order="left")
     if stacked is not None:
         frame = frame.join(stacked, on=["feed_id", "item_id"], how="left", maintain_order="left")
+    if data_cfg.get("count_ratios", False):
+        frame = add_count_ratios(frame)
     if data_cfg.get("context", True):
         frame = add_context(frame, data_cfg.get("context_columns"))
     if neg_per_feed:
