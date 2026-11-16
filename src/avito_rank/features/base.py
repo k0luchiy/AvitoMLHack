@@ -16,9 +16,12 @@ DECAY = 0.95 ** np.arange(256, dtype=np.float32)
 
 
 class FeedContext:
-    def __init__(self, row: dict, table: np.ndarray):
+    def __init__(self, row: dict, table: np.ndarray, history_cap: int | None = None):
+        if history_cap is not None and history_cap < 0:
+            raise ValueError(f"history_cap must be non-negative, got {history_cap}")
         self.row = row
         self.table = table
+        self.history_cap = history_cap
 
     # --- candidates -------------------------------------------------------
     @cached_property
@@ -61,11 +64,13 @@ class FeedContext:
     # --- history ----------------------------------------------------------
     @cached_property
     def h(self) -> int:
-        return len(self.row["history__item_id__embedding_idx"])
+        """History length used by all blocks: the full history, or the newest `history_cap` events."""
+        full = len(self.row["history__item_id__embedding_idx"])
+        return full if self.history_cap is None else min(full, self.history_cap)
 
     @cached_property
     def _hist(self):
-        return gather(self.table, self.row["history__item_id__embedding_idx"])
+        return gather(self.table, self.row["history__item_id__embedding_idx"][: self.h])
 
     @property
     def hist_present(self) -> np.ndarray:
@@ -78,15 +83,19 @@ class FeedContext:
 
     @cached_property
     def event_type(self) -> np.ndarray:
-        return np.asarray(self.row["history__event_type"], np.int16)
+        return np.asarray(self.row["history__event_type"][: self.h], np.int16)
 
     @cached_property
     def event_source(self) -> np.ndarray:
-        return np.asarray(self.row["history__event_source"], np.int16)
+        return np.asarray(self.row["history__event_source"][: self.h], np.int16)
 
     @cached_property
     def hist_categories(self) -> np.ndarray:
-        return np.asarray(self.row["history__category_id"], np.int16)
+        return np.asarray(self.row["history__category_id"][: self.h], np.int16)
+
+    @cached_property
+    def history_item_ids(self) -> np.ndarray:
+        return np.asarray(self.row["history__item_id"][: self.h], np.int64)
 
     @cached_property
     def sim(self) -> np.ndarray:
