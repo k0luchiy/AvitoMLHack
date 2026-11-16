@@ -6,7 +6,7 @@ from avito_rank.core.config import Config
 from avito_rank.features.tabular import load_table
 from avito_rank.models import load_model
 from avito_rank.training import train
-from avito_rank.training.cv import group_sizes, user_folds
+from avito_rank.training.cv import _FoldRecorder, group_sizes, user_folds
 
 
 def test_user_folds_keep_users_together_and_are_deterministic():
@@ -76,3 +76,9 @@ def test_stacked_scores_join_for_val_and_refuse_train(work):
     assert "stack__E-test-cv" in table.features and table.frame["stack__E-test-cv"].is_not_null().all()
     with pytest.raises(ValueError, match="no out-of-sample"):
         load_table("train", {"feature_version": "t", "context": False, "stack_from": ["E-test-cv"]})
+
+
+def test_fold_recorder_adds_base_score_to_correction():
+    recorder = _FoldRecorder(np.zeros((2, 1)), base=np.array([10.0, 20.0], np.float32))
+    recorder.evaluate(5, lambda _: np.array([1.0, 2.0], np.float32))
+    assert recorder.preds[5].tolist() == [11.0, 22.0]

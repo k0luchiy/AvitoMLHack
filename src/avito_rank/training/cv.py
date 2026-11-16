@@ -15,14 +15,20 @@ still being evaluated on feeds it has not seen:
     bootstrap against the baseline works unchanged);
   * test is scored by the mean of the fold models at that step (models/ensemble.py).
 
-    cv = dict(folds=5, seed=0, with_train=False)
+    cv = dict(folds=5, seed=0, with_train=False, init_from=None)
+
+`init_from` starts every fold from a saved experiment's val score (`init_score`); the
+recorded prediction is the base score plus the fold correction. This is the H-027
+second-stage setup; it cannot be combined with `with_train`.
 """
 import time
 
 import numpy as np
+import polars as pl
 from loguru import logger
 
 from ..core.config import Config
+from ..core.paths import run_dir
 from ..core.registry import HOOKS, MODELS
 from ..features.tabular import load_table
 from .runner import Runner, finish, prepare_run
@@ -44,14 +50,18 @@ def group_sizes(feed: np.ndarray) -> np.ndarray:
 class _FoldRecorder:
     """Stands in for the Runner inside a fold: records predictions of the held-out part."""
 
-    def __init__(self, X: np.ndarray):
+    def __init__(self, X: np.ndarray, base: np.ndarray | None = None):
         self.X = X
+        self.base = base
         self.preds: dict[int, np.ndarray] = {}
         self.should_stop = False
         self.best = {"step": 0}
 
     def evaluate(self, step: int, predict_fn) -> dict:
-        self.preds[step] = np.asarray(predict_fn(self.X), np.float32)
+        pred = np.asarray(predict_fn(self.X), np.float32)
+        if self.base is not None:
+            pred = pred + self.base
+        self.preds[step] = pred
         self.best = {"step": step}
         return {}
 
@@ -90,6 +100,20 @@ def train_cv(cfg: Config) -> dict:
     if extra is not None and extra[3] != features:
         raise ValueError(f"Feature mismatch train/val: {set(extra[3]) ^ set(features)}")
     X, y, feed = val.X, val.y, val.feed
+    base = None
+    init_from = cv.get("init_from")
+    if init_from:
+        if extra is not None:
+            raise ValueError("cv.init_from cannot be combined with cv.with_train (no base score for train rows)")
+        path = run_dir(init_from) / "val_pred.parquet"
+        if not path.exists():
+            raise FileNotFoundError(f"{path}: run {init_from} first")
+        scores = pl.read_parquet(path).select("feed_id", "item_id", pl.col("score").cast(pl.Float32))
+        joined = val.frame.select("feed_id", "item_id").join(scores, on=["feed_id", "item_id"], how="left",
+                                                             maintain_order="left")
+        if joined["score"].null_count():
+            raise ValueError(f"cv.init_from {init_from}: {joined['score'].null_count()} val rows have no base score")
+        base = joined["score"].to_numpy()
     fold = user_folds(val.frame["user_id"].to_numpy(), folds, int(cv.get("seed", 0)))
     logger.info(f"CV on val: {folds} folds by user, val {val.frame.shape}, {len(features)} features, "
                 f"train rows added: {0 if extra is None else len(extra[1])}, loaded in {time.time() - started:.0f}s")
@@ -103,9 +127,12 @@ def train_cv(cfg: Config) -> dict:
             X_fit = np.concatenate([extra[0], X_fit])
             y_fit = np.concatenate([extra[1], y_fit])
             groups = np.concatenate([extra[2], groups])
-        recorder = _FoldRecorder(X[held])
+        recorder = _FoldRecorder(X[held], None if base is None else base[held])
         model = MODELS.build(cfg.model)
-        model.fit(X_fit, y_fit, groups, features, recorder)
+        fit_kwargs = {"init_score": base[fit_mask]} if base is not None else {}
+        if base is not None and not getattr(model, "supports_init_score", False):
+            raise ValueError(f"cv.init_from is not supported by {type(model).__name__}")
+        model.fit(X_fit, y_fit, groups, features, recorder, **fit_kwargs)
         del X_fit
         models.append(model)
         recorders.append(recorder)
