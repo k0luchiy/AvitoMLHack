@@ -24,6 +24,7 @@ from ..features.tabular import load_table, pos_averaged
 from ..metrics import ndcg_per_feed, ndcg_report, paired_bootstrap
 from ..tracking.hypotheses import update as update_hypotheses
 from .report import update_readme
+from .weights import feed_weights
 
 
 def git_state() -> dict:
@@ -122,6 +123,10 @@ def train(cfg: Config) -> dict:
     model = MODELS.build(cfg.model)
     # Position-unbiased loss: shown position of train rows feeds only the gradients, never X (AGENTS.md §8).
     fit_kwargs = {"position": train_table.frame["pos"].to_numpy()} if getattr(model, "needs_position", False) else {}
+    if mode := cfg.data.get("feed_weight"):
+        if not getattr(model, "supports_weights", False):
+            raise ValueError(f"data.feed_weight={mode!r} is not supported by {type(model).__name__}")
+        fit_kwargs["weight"] = feed_weights(groups, mode)
     del train_table
     val_table = load_table("val", cfg.data)
     if features != val_table.features:

@@ -18,6 +18,8 @@ class LGBMRanker(RankingModel):
     per position and divides it out of the gradients. Position is never a feature, val/test
     never need it."""
 
+    supports_weights = True
+
     def __init__(self, params: dict, num_boost_round: int = 3000, eval_every: int = 100,
                  categorical: tuple[str, ...] = ("category_id",), position_max: int | None = None):
         self.params = {"verbose": -1, "metric": "None", **params}
@@ -34,7 +36,7 @@ class LGBMRanker(RankingModel):
     def needs_position(self) -> bool:
         return self.position_max is not None
 
-    def fit(self, X, y, groups, features, runner, position=None):
+    def fit(self, X, y, groups, features, runner, position=None, weight=None):
         self.features = list(features)
         ranking = self.params.get("objective") != "binary"
         if self.needs_position:
@@ -43,7 +45,10 @@ class LGBMRanker(RankingModel):
             position = np.minimum(np.asarray(position, dtype=np.int64), self.position_max).astype(np.int32)
         else:
             position = None
-        dataset = lgb.Dataset(X, y, group=groups if ranking else None, feature_name=self.features,
+        if weight is not None and len(weight) != len(y):
+            raise ValueError(f"weight has {len(weight)} rows, labels have {len(y)}")
+        dataset = lgb.Dataset(X, y, group=groups if ranking else None, weight=weight,
+                              feature_name=self.features,
                               categorical_feature=[c for c in self.categorical if c in self.features],
                               position=position, free_raw_data=True)
 
