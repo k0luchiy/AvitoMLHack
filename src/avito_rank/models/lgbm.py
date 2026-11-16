@@ -19,6 +19,7 @@ class LGBMRanker(RankingModel):
     never need it."""
 
     supports_weights = True
+    supports_init_score = True
 
     def __init__(self, params: dict, num_boost_round: int = 3000, eval_every: int = 100,
                  categorical: tuple[str, ...] = ("category_id",), position_max: int | None = None):
@@ -36,7 +37,7 @@ class LGBMRanker(RankingModel):
     def needs_position(self) -> bool:
         return self.position_max is not None
 
-    def fit(self, X, y, groups, features, runner, position=None, weight=None):
+    def fit(self, X, y, groups, features, runner, position=None, weight=None, init_score=None):
         self.features = list(features)
         ranking = self.params.get("objective") != "binary"
         if self.needs_position:
@@ -47,7 +48,9 @@ class LGBMRanker(RankingModel):
             position = None
         if weight is not None and len(weight) != len(y):
             raise ValueError(f"weight has {len(weight)} rows, labels have {len(y)}")
-        dataset = lgb.Dataset(X, y, group=groups if ranking else None, weight=weight,
+        if init_score is not None and len(init_score) != len(y):
+            raise ValueError(f"init_score has {len(init_score)} rows, labels have {len(y)}")
+        dataset = lgb.Dataset(X, y, group=groups if ranking else None, weight=weight, init_score=init_score,
                               feature_name=self.features,
                               categorical_feature=[c for c in self.categorical if c in self.features],
                               position=position, free_raw_data=True)
