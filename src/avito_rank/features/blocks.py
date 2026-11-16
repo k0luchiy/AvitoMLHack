@@ -174,7 +174,7 @@ class HistoryUnique(FeatureBlock):
             out = {name: ctx.nan() for name in names}
             out["u_n"] = ctx.zeros()
             return out
-        items = np.asarray(ctx.row["history__item_id"], np.int64)
+        items = ctx.history_item_ids
         keyed = np.where(items > 0, items, -1 - np.arange(ctx.h))  # unknown ids stay distinct
         _, first, counts = np.unique(keyed, return_index=True, return_counts=True)
         unique = first[ctx.hist_present[first]]  # newest occurrence of each item with an embedding
