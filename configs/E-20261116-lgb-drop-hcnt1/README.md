@@ -2,7 +2,7 @@
 id: E-20261116-lgb-drop-hcnt1
 hypothesis: H-030
 status: done
-owner: Sisyphus
+owner: k0luchiy
 created: 2026-11-16
 baseline: E-20261116-lgb-item-stats-40
 decision: inconclusive

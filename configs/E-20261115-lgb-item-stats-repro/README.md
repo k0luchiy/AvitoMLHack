@@ -2,7 +2,7 @@
 id: E-20261115-lgb-item-stats-repro
 hypothesis: H-003     # from HYPOTHESES.md
 status: done
-owner: Sisyphus
+owner: k0luchiy
 created: 2026-11-15
 baseline: E-20261113-lgb-item-stats
 decision: accepted

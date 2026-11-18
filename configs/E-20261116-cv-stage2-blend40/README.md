@@ -2,7 +2,7 @@
 id: E-20261116-cv-stage2-blend40
 hypothesis: H-027     # from HYPOTHESES.md
 status: done            # draft | running | done | failed | abandoned
-owner: Sisyphus
+owner: k0luchiy
 created: 2026-11-16
 baseline: E-20261116-blend-40-2
 decision: accepted           # accepted | rejected | inconclusive

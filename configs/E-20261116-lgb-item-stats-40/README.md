@@ -2,7 +2,7 @@
 id: E-20261116-lgb-item-stats-40
 hypothesis: H-003     # from HYPOTHESES.md
 status: done            # draft | running | done | failed | abandoned
-owner: Sisyphus
+owner: k0luchiy
 created: 2026-11-16
 baseline: null
 decision: accepted           # accepted | rejected | inconclusive

@@ -2,7 +2,7 @@
 id: E-20261115-lgb-pca-embedding
 hypothesis: H-015
 status: done
-owner: Sisyphus
+owner: k0luchiy
 created: 2026-11-15
 baseline: E-20261113-lgb-hist-v1
 decision: inconclusive
