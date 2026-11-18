@@ -231,26 +231,31 @@ def train_uncertainty_v2(cfg: Config) -> dict:
                 kk = int(mode[4:])
                 label = ((target == 1) & (rank <= kk)).astype(np.float32)
                 p = _fit_binary(X, label, features, train, calib, held, cfg, seed + k)
-                candidate_prob.setdefault(mode, np.zeros(len(frame), np.float32))[held] = p
-                candidate_conf[mode][held] = 1.0 - p
+                candidate_prob.setdefault(mode, np.zeros(len(frame), np.float32))[held] = 1.0 - p
+                candidate_conf[mode][held] = p  # confidence = P(true positive in top-k)
             elif mode == "abs_error":
                 upper = _fit_abs(X, residual, features, train, calib, held, cfg, seed + k)
                 candidate_cover.setdefault(mode, np.zeros(len(frame), bool))[held] = np.abs(residual[held]) <= upper
                 candidate_conf[mode][held] = 1.0 - upper
         logger.info(f"uncertainty v2 fold {k + 1}/{folds}: {time.time() - fit_started:.0f}s")
 
-    # Feed-level model.
-    feed_frame = frame.group_by("feed_id").agg(
+    # Feed-level model. Candidate X is kept as a matrix; build feed aggregates from the
+    # feature frame without duplicating all candidate feature columns in `frame`.
+    frame = frame.with_columns(pl.Series("percentile", percentile))
+    feed_base = frame.group_by("feed_id").agg(
         pl.len().alias("feed_size"), pl.col("user_id").first().alias("user_id"),
         pl.col("base_score").mean().alias("score_mean"), pl.col("base_score").std().alias("score_std"),
-        pl.col("rank_percentile").mean().alias("percentile_mean"),
+        pl.col("percentile").mean().alias("percentile_mean"),
+    )
+    feed_features = val.frame.select("feed_id", *val.features).group_by("feed_id").agg(
         *[pl.col(c).mean().alias(f"{c}_mean") for c in val.features],
         *[pl.col(c).max().alias(f"{c}_max") for c in val.features],
-    ).sort("feed_id")
+    )
+    feed_frame = feed_base.join(feed_features, on="feed_id", how="left", maintain_order="left").sort("feed_id")
     feed_ids, feed_loss, top_miss = feed_ndcg_loss(target, scores, feed)
     feed_frame = feed_frame.join(pl.DataFrame({"feed_id": feed_ids, "feed_loss": feed_loss, "top_miss": top_miss}),
                                  on="feed_id", how="left", maintain_order="left")
-    feed_X = feed_frame.select([c for c in feed_frame.columns if c not in {"feed_id", "user_id", "feed_loss", "top_miss"}]).to_numpy(np.float32)
+    feed_X = feed_frame.select([c for c in feed_frame.columns if c not in {"feed_id", "user_id", "feed_loss", "top_miss"}]).to_numpy().astype(np.float32)
     fusers = feed_frame["user_id"].to_numpy()
     ff = user_folds(fusers, folds, int(ucfg.get("seed", 0)))
     feed_conf = np.empty(len(feed_frame), np.float32)
@@ -332,7 +337,7 @@ def _write_report(path: Path, summaries: list[dict], bins: pl.DataFrame) -> None
         for r in part.iter_rows(named=True):
             lines.append(
                 f"| {r['bin_label']} | {int(r['n']):,} | {int(r['errors']):,} | {r['error_rate']:.2%} | "
-                f"{r['loss_sum']:.2f} | {r['mean_loss']:.4f} | {r['mean_confidence']:.4f} | {r.get('coverage', 0):.2%} |"
+                f"{r['loss_sum']:.2f} | {r['mean_loss']:.4f} | {r['mean_confidence']:.4f} | {(r['coverage'] if r.get('coverage') is not None else 0.0):.2%} |"
             )
     path.write_text("\n".join(lines) + "\n")
 
