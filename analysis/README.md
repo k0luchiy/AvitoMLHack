@@ -58,6 +58,20 @@ analysis/outputs/
 | `09_error_analysis.py` | худшие ленты, пропущенные позитивы, recall@k |
 | `10_model_comparison.py` | лидерборд экспериментов и модель vs бейзлайны |
 | `11_report.py` | сборка `report.md` |
+| `12_feature_importance.py` | config-specific разбор `feature_importance.json`: топ признаков, группы, концентрация; в отчёт пишутся experiment id, путь и sha256 конфига, feature version и git state |
+
+## Feature importance по конкретному запуску
+
+`feature_importance.json` зависит от конфига, версии признаков и модели, поэтому отчёт
+генерируется для явно указанных experiment id и содержит их идентификацию:
+
+```bash
+uv run --with-requirements analysis/requirements.txt python analysis/scripts/12_feature_importance.py \
+  E-20261116-lgb-item-stats-40 E-20261116-cv-stage2-blend40 --top 20
+```
+
+Результаты: `analysis/outputs/report/feature_importance_<E-id>.md`, общий
+`feature_importance_comparison.md` и CSV в `analysis/outputs/csv/`.
 
 ## Ограничения
 
