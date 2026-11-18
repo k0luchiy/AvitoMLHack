@@ -2,7 +2,7 @@
 id: E-20261116-lgb-hist-cap100
 hypothesis: H-033     # from HYPOTHESES.md
 status: done            # draft | running | done | failed | abandoned
-owner: Sisyphus
+owner: k0luchiy
 created: 2026-11-16
 baseline: E-20261116-lgb-item-stats-40
 decision: rejected           # accepted | rejected | inconclusive

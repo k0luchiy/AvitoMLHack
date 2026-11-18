@@ -2,7 +2,7 @@
 id: E-20261115-lgb-pca-item-stats
 hypothesis: H-015
 status: done
-owner: Sisyphus
+owner: k0luchiy
 created: 2026-11-15
 baseline: E-20261115-lgb-item-stats-repro
 decision: rejected

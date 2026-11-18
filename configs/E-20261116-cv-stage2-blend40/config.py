@@ -3,7 +3,7 @@ _base_ = ["../E-20261116-lgb-item-stats-40/config.py"]
 experiment = dict(
     id="E-20261116-cv-stage2-blend40",
     hypothesis="H-027",  # id from HYPOTHESES.md
-    owner="Sisyphus",
+    owner="k0luchiy",
     seed=42,
     baseline="E-20261116-blend-40-2",    # experiment id to compare with (paired bootstrap on val)
 )

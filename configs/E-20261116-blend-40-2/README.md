@@ -2,7 +2,7 @@
 id: E-20261116-blend-40-2
 hypothesis: H-018     # from HYPOTHESES.md
 status: done            # draft | running | done | failed | abandoned
-owner: Sisyphus
+owner: k0luchiy
 created: 2026-11-16
 baseline: E-20261116-lgb-item-stats-40
 decision: accepted           # accepted | rejected | inconclusive
