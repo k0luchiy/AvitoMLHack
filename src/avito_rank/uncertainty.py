@@ -99,3 +99,14 @@ def feed_ndcg_loss(target: np.ndarray, scores: np.ndarray, feed: np.ndarray) -> 
         part = order[start:end]
         top_miss[int(feed[part[0]])] = bool(target[part[0]] == 0)
     return feed_ids, 1.0 - values, np.asarray([top_miss[int(fid)] for fid in feed_ids])
+
+
+def spearman_correlation(a: np.ndarray, b: np.ndarray) -> float:
+    """Spearman correlation via ranks (avoids a scipy dependency in the core package)."""
+    a = np.asarray(a, np.float64)
+    b = np.asarray(b, np.float64)
+    if len(a) < 2 or np.std(a) == 0 or np.std(b) == 0:
+        return float("nan")
+    rank_a = np.argsort(np.argsort(a, kind="stable"), kind="stable")
+    rank_b = np.argsort(np.argsort(b, kind="stable"), kind="stable")
+    return float(np.corrcoef(rank_a, rank_b)[0, 1])
