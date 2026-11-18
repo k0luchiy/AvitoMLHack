@@ -61,3 +61,22 @@ def test_spearman_correlation_is_rank_based():
     b = np.array([10.0, 20.0, 30.0, 40.0])
     assert spearman_correlation(a, b) == pytest.approx(1.0)
     assert spearman_correlation(a, -b) == pytest.approx(-1.0)
+
+
+def test_rank_positions_and_topk_label_inputs():
+    from avito_rank.uncertainty import rank_positions
+
+    feed = np.array([1, 1, 1, 2, 2])
+    scores = np.array([30, 20, 10, 5, 9])
+    assert rank_positions(scores, feed).tolist() == [1.0, 2.0, 3.0, 2.0, 1.0]
+
+
+def test_isotonic_calibration_is_monotone():
+    from avito_rank.uncertainty import apply_calibration, isotonic_calibration
+
+    pred = np.array([0.1, 0.2, 0.3, 0.7, 0.8, 0.9])
+    target = np.array([0, 0, 1, 1, 0, 1])
+    xs, ys = isotonic_calibration(pred, target)
+    calibrated = apply_calibration(pred, xs, ys)
+    assert np.all(np.diff(ys) >= -1e-12)
+    assert np.all(np.diff(calibrated) >= -1e-12)
