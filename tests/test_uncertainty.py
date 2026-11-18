@@ -52,3 +52,12 @@ def test_pinball_is_asymmetric():
     under = pinball_loss(np.array([1.0]), np.array([0.0]), 0.9)[0]
     over = pinball_loss(np.array([0.0]), np.array([1.0]), 0.9)[0]
     assert under == pytest.approx(0.9) and over == pytest.approx(0.1)
+
+
+def test_spearman_correlation_is_rank_based():
+    from avito_rank.uncertainty import spearman_correlation
+
+    a = np.array([1.0, 2.0, 3.0, 4.0])
+    b = np.array([10.0, 20.0, 30.0, 40.0])
+    assert spearman_correlation(a, b) == pytest.approx(1.0)
+    assert spearman_correlation(a, -b) == pytest.approx(-1.0)

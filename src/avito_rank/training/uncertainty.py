@@ -32,6 +32,7 @@ from ..uncertainty import (
     ndcg_loss_attribution,
     pinball_loss,
     rank_percentiles,
+    spearman_correlation,
 )
 from .cv import user_folds
 from .runner import git_state, prepare_run
@@ -170,6 +171,7 @@ def train_uncertainty(cfg: Config) -> dict:
         "candidate_error_rate": errors / len(frame),
         "metric_loss_sum": float(metric_loss.sum()), "mean_metric_loss": float(metric_loss.mean()),
         "mean_rank_error": float(rank_error.mean()),
+        "width_error_spearman": spearman_correlation(width_values, rank_error),
         "feeds": len(feed_ids), "top1_misses": int(top_miss.sum()),
         "mean_feed_loss": float(feed_loss.mean()),
     }
@@ -215,6 +217,7 @@ def _write_readme(cfg: Config, results: dict, overall: dict, candidate_bins: pl.
         f"| candidates / errors (|r|>0.5) | {overall['candidates']:,} / {overall['candidate_errors']:,} |",
         f"| sum NDCG loss attributed to candidates | {overall['metric_loss_sum']:.4f} |",
         f"| mean candidate rank error | {overall['mean_rank_error']:.4f} |",
+        f"| Spearman(width, |r|) | {overall['width_error_spearman']:.4f} |",
         f"| feeds / top-1 misses | {overall['feeds']:,} / {overall['top1_misses']:,} |",
         f"| mean feed NDCG loss | {overall['mean_feed_loss']:.5f} |",
         "",
