@@ -144,3 +144,15 @@ def test_train_nn_selects_on_full_val_and_predicts(data):
     joined = pred.join(again.rename({"score": "again"}), on=["feed_id", "item_id"])
     assert joined.height == pred.height
     assert np.allclose(joined["score"].to_numpy(), joined["again"].to_numpy(), atol=1e-4)
+
+
+def test_multitask_head_returns_scores_and_probability_logits(data):
+    root, _ = data
+    block = read_feeds(sorted((root / "competition" / "val" / "impressions").glob("*")), "val")
+    batch = collate(block, np.arange(4))
+    model = NNRanker(width=32, layers=1, heads=2, multitask=True).eval()
+    with torch.no_grad():
+        scores, probability = model({k: torch.as_tensor(v) for k, v in batch.items() if k != "rows"}, return_prob=True)
+    assert scores.shape == batch["c_pad"].shape
+    assert probability.shape == batch["c_pad"].shape
+    assert torch.isfinite(scores).all() and torch.isfinite(probability).all()
