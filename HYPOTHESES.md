@@ -61,6 +61,7 @@
 | H-042 | Multi-task NN: ListMLE + BCE probability head | на 8-шардовом smoke модель обучается и выдаёт `score` + `probability`; val NDCG не обязана быть выше GBDT. Основной интерес — совместное обучение и качество вероятностной головы/калибровка. | CPU smoke 8 шардов, 600 шагов; полный запуск — GPU/долго. | неоднозначно | [E-20261119-nn-multitask-listmle](configs/E-20261119-nn-multitask-listmle/README.md) | 0.3548 | — |
 | H-043 | Multi-task NN: ListNet + BCE probability head | аналогично H-042; сравнить smoke NDCG и калибровку вероятности с H-042. | тот же smoke-бюджет. | неоднозначно | [E-20261119-nn-multitask-listnet](configs/E-20261119-nn-multitask-listnet/README.md) | 0.3564 | — |
 | H-044 | Uncertainty-driven feed routing и risk-gated rerank | feed-risk отделяет плохие ленты; gate/weighted blend могут улучшить NDCG за счёт выбора модели на ленту; risk-gated top-k может помочь там, где глобальный штраф вредил. | post-hoc, без обучения; ~1 мин на 5 фолдов. | неоднозначно | [E-20261120-uncertainty-v4](configs/E-20261120-uncertainty-v4/README.md) | 0.3705 | — |
+| H-045 | Feed-level risk: max/top-k и обучаемый gate | max/top-10 risk и P(bad feed) отделяют плохие ленты лучше среднего; обучаемый gate даёт Δ NDCG ≥ +0.001 к base и, возможно, к stage2. | post-hoc, 5 фолдов, 14k лент; ~2 мин. | неоднозначно | [E-20261120-uncertainty-v5](configs/E-20261120-uncertainty-v5/README.md) | 0.3705 | — |
 <!-- table:end -->
 
 > **Примечание:** эксперименты `E-20261116-*` (H-029…H-032, drop-category в H-004, blend-40 в H-018) проведены на **40 train-шардах из 512**. Их абсолютные NDCG нельзя сравнивать с 170-шардовыми запусками; сравнимы только Δ внутри этой серии.
@@ -712,3 +713,9 @@ item-статистики только по лентам до 15.09 (покры�
 - Ожидание: feed-risk отделяет плохие ленты; gate/weighted blend могут улучшить NDCG за счёт выбора модели на ленту; risk-gated top-k может помочь там, где глобальный штраф вредил.
 - Цена: post-hoc, без обучения; ~1 мин на 5 фолдов.
 - План: H-040 risk OOF + base/stage2 predictions; 5 outer user folds; сравнение gate, weighted_blend, risk_gated_topk с base/stage2; 5% feed-risk bins.
+
+## H-045 — Feed-level risk: max/top-k и обучаемый gate
+- Почему: H-044 показал, что средний candidate risk — плохой feed-risk (бины инвертированы), но gate/weighted blend почти догнали stage2. Проверяем max risk, top-10 risk, P(bad feed) и обучаемый gate base/stage2 на feed-level признаках.
+- Ожидание: max/top-10 risk и P(bad feed) отделяют плохие ленты лучше среднего; обучаемый gate даёт Δ NDCG ≥ +0.001 к base и, возможно, к stage2.
+- Цена: post-hoc, 5 фолдов, 14k лент; ~2 мин.
+- План: feed-level признаки (размер, история, mean/max/p90/top-10 risk, агрегаты признаков); 5% quantile bins; gate и bad-feed модели с внутренней калибровкой; сравнение с base/stage2.
