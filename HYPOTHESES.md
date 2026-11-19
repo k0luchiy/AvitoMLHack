@@ -62,6 +62,7 @@
 | H-043 | Multi-task NN: ListNet + BCE probability head | аналогично H-042; сравнить smoke NDCG и калибровку вероятности с H-042. | тот же smoke-бюджет. | неоднозначно | [E-20261119-nn-multitask-listnet](configs/E-20261119-nn-multitask-listnet/README.md) | 0.3564 | — |
 | H-044 | Uncertainty-driven feed routing и risk-gated rerank | feed-risk отделяет плохие ленты; gate/weighted blend могут улучшить NDCG за счёт выбора модели на ленту; risk-gated top-k может помочь там, где глобальный штраф вредил. | post-hoc, без обучения; ~1 мин на 5 фолдов. | неоднозначно | [E-20261120-uncertainty-v4](configs/E-20261120-uncertainty-v4/README.md) | 0.3705 | — |
 | H-045 | Feed-level risk: max/top-k и обучаемый gate | max/top-10 risk и P(bad feed) отделяют плохие ленты лучше среднего; обучаемый gate даёт Δ NDCG ≥ +0.001 к base и, возможно, к stage2. | post-hoc, 5 фолдов, 14k лент; ~2 мин. | неоднозначно | [E-20261120-uncertainty-v5](configs/E-20261120-uncertainty-v5/README.md) | 0.3705 | — |
+| H-046 | Top-k probability с class weights и threshold | top-10/top-30 membership будут иметь ненулевой precision/recall и распределение по 5% bins; NDCG не меняется (это диагностика). | 5 фолдов × 2 top-k binary модели, 40 шардов; ~10 мин. | неоднозначно | [E-20261120-topk-probability](configs/E-20261120-topk-probability/README.md) | — | — |
 <!-- table:end -->
 
 > **Примечание:** эксперименты `E-20261116-*` (H-029…H-032, drop-category в H-004, blend-40 в H-018) проведены на **40 train-шардах из 512**. Их абсолютные NDCG нельзя сравнивать с 170-шардовыми запусками; сравнимы только Δ внутри этой серии.
@@ -719,3 +720,9 @@ item-статистики только по лентам до 15.09 (покры�
 - Ожидание: max/top-10 risk и P(bad feed) отделяют плохие ленты лучше среднего; обучаемый gate даёт Δ NDCG ≥ +0.001 к base и, возможно, к stage2.
 - Цена: post-hoc, 5 фолдов, 14k лент; ~2 мин.
 - План: feed-level признаки (размер, история, mean/max/p90/top-10 risk, агрегаты признаков); 5% quantile bins; gate и bad-feed модели с внутренней калибровкой; сравнение с base/stage2.
+
+## H-046 — Top-k probability с class weights и threshold
+- Почему: H-038 top-k confidence схлопнулась в 0–10% из-за редких классов. Нужен `scale_pos_weight=neg/pos`, калибровка и threshold по F1, а не сырая вероятность.
+- Ожидание: top-10/top-30 membership будут иметь ненулевой precision/recall и распределение по 5% bins; NDCG не меняется (это диагностика).
+- Цена: 5 фолдов × 2 top-k binary модели, 40 шардов; ~10 мин.
+- План: target `y=1 & base_rank<=k`; LightGBM binary с `scale_pos_weight`; OOF p; isotonic; threshold max-F1; 5% equal-frequency bins.
