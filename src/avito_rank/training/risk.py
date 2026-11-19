@@ -137,6 +137,11 @@ def train_risk(cfg: Config) -> dict:
     loss_total = float(loss.sum())
     bins = _bins(risk, loss, width)
     bins.write_csv(out / "risk_bins.csv")
+    # OOF risk for downstream stacking (H-027). This is not a ranking score: the
+    # experiment's val_ndcg stays the base model's NDCG.
+    risk_pred = frame.select("feed_id", "item_id").with_columns(pl.Series("score", risk))
+    risk_pred.write_parquet(out / "risk_pred.parquet")
+    risk_pred.write_parquet(out / "val_pred.parquet")
 
     # Cross-fitted risk penalty: choose lambda on the other folds, apply to the held fold.
     base_z, risk_z = _zscore(scores, feed), _zscore(risk, feed)
