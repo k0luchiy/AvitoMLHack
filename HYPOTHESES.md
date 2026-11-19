@@ -58,6 +58,8 @@
 | H-039 | Kumo Relational (NVIDIA): in-context модель с контекстом из val как участник смеси | Δ полного val NDCG (OOF) ≥ +0.001 к `E-20261114-blend-covis` при добавлении скора пятым участником смеси, нижняя граница CI > 0; в одиночку — около 0.365 (критерием не является). | 0.5–1 день на `feat/` (модель `kumo_icl` для `training/cv.py`, extra `kumo` в `pyproject.toml`, тесты) + ~20 мин на OOF val и ~45 мин на test на RTX 4050 (видеопамять до 2.3 ГБ); train и новый кэш признаков не нужны. | отклонена | **[E-20261119-blend-covis-kumo](configs/E-20261119-blend-covis-kumo/README.md)**<br>[E-20261119-kumo-icl](configs/E-20261119-kumo-icl/README.md) | **0.3797**<br>0.3673 | +0.0003 [-0.0007, +0.0014]<br>-0.0098 [-0.0127, -0.0071] |
 | H-040 | Expected NDCG-loss и risk-aware rerank | risk-модель объясняет концентрацию loss лучше `P(error)`; top-5% risk даёт заметно больше 5% всего NDCG-loss; risk-aware rerank даёт Δ NDCG ≥ +0.001 с CI > 0. Если rerank не даёт прироста — risk остаётся диагностикой. | ~30 мин на 5 фолдов × (p_loss + severity) на 40-шардовой базе + cross-fitted rerank; кэш не меняется. | неоднозначно | [E-20261119-expected-loss-risk](configs/E-20261119-expected-loss-risk/README.md) | 0.3705 | — |
 | H-041 | Relevance probability P(y=1) и её блендинг с base | `P(y=1)` в одиночку может быть ниже base; смесь `z(base) + z(P(y=1))` даёт Δ val NDCG ≥ +0.001 к `E-20261116-blend-40-2`, нижняя граница CI > 0. Если смесь не лучше — вероятность релевантности не добавляет к текущему base. | ~10 мин на binary LightGBM (40 шардов) + мгновенный blend; кэш не меняется. | неоднозначно | **[E-20261119-blend-relevance](configs/E-20261119-blend-relevance/README.md)**<br>[E-20261119-lgb-relevance](configs/E-20261119-lgb-relevance/README.md) | **0.3707**<br>0.3698 | +0.0001 [-0.0016, +0.0018]<br>+0.0028 [+0.0007, +0.0050] |
+| H-042 | Multi-task NN: ListMLE + BCE probability head | на 8-шардовом smoke модель обучается и выдаёт `score` + `probability`; val NDCG не обязана быть выше GBDT. Основной интерес — совместное обучение и качество вероятностной головы/калибровка. | CPU smoke 8 шардов, 600 шагов; полный запуск — GPU/долго. | неоднозначно | [E-20261119-nn-multitask-listmle](configs/E-20261119-nn-multitask-listmle/README.md) | 0.3548 | — |
+| H-043 | Multi-task NN: ListNet + BCE probability head | аналогично H-042; сравнить smoke NDCG и калибровку вероятности с H-042. | тот же smoke-бюджет. | неоднозначно | [E-20261119-nn-multitask-listnet](configs/E-20261119-nn-multitask-listnet/README.md) | 0.3564 | — |
 <!-- table:end -->
 
 > **Примечание:** эксперименты `E-20261116-*` (H-029…H-032, drop-category в H-004, blend-40 в H-018) проведены на **40 train-шардах из 512**. Их абсолютные NDCG нельзя сравнивать с 170-шардовыми запусками; сравнимы только Δ внутри этой серии.
@@ -691,3 +693,15 @@ item-статистики только по лентам до 15.09 (покры�
 - Ожидание: `P(y=1)` в одиночку может быть ниже base; смесь `z(base) + z(P(y=1))` даёт Δ val NDCG ≥ +0.001 к `E-20261116-blend-40-2`, нижняя граница CI > 0. Если смесь не лучше — вероятность релевантности не добавляет к текущему base.
 - Цена: ~10 мин на binary LightGBM (40 шардов) + мгновенный blend; кэш не меняется.
 - План: binary LightGBM на тех же 127 признаках, `objective=binary`, 40 шардов; val NDCG; затем blend с `E-20261116-blend-40-2` (z-score внутри ленты, равные веса); сравнение paired bootstrap. Все результаты — 40-шардовая серия.
+
+## H-042 — Multi-task NN: ListMLE + BCE probability head
+- Почему: GBDT не умеет одновременно оптимизировать lambdarank и вероятность. В трансформере можно иметь общий encoder и две головы: ranking score и `P(y=1)`, с loss `ListMLE + λ·BCE`; вероятность становится обучающим сигналом, а не post-hoc blend.
+- Ожидание: на 8-шардовом smoke модель обучается и выдаёт `score` + `probability`; val NDCG не обязана быть выше GBDT. Основной интерес — совместное обучение и качество вероятностной головы/калибровка.
+- Цена: CPU smoke 8 шардов, 600 шагов; полный запуск — GPU/долго.
+- План: `NNRanker(multitask=True)`, `loss="listmle"`, `prob_weight=0.1`; сохранить `val_pred.parquet` и `prob_pred.parquet`; 5%/калибровку проверить отдельно.
+
+## H-043 — Multi-task NN: ListNet + BCE probability head
+- Почему: ListNet/listwise_softmax — вероятностный listwise loss, альтернатива ListMLE; вместе с BCE-головой можно проверить, какая ranking-цель лучше сочетается с вероятностью.
+- Ожидание: аналогично H-042; сравнить smoke NDCG и калибровку вероятности с H-042.
+- Цена: тот же smoke-бюджет.
+- План: `multitask=True`, `loss="listwise_softmax"`, `prob_weight=0.1`; те же артефакты.
