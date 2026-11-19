@@ -149,6 +149,12 @@ uv run python tools/predict.py configs/E-.../config.py        # сабмит в 
 добавляет скоры прошлых экспериментов признаками `stack__<id>` (val — `val_pred.parquet`, test —
 `test_pred.parquet` из `tools/predict.py`); для train таких скоров нет, поэтому только с `with_train=False`.
 
+**In-context модель Kumo Relational (H-039).** `model = dict(type="kumo_icl", ...)` вместе с `cv = dict(folds=5)`:
+модель не обучается, «fit» фолда запоминает `draws` наборов контекста из лент остальных фолдов val (целые ленты,
+все позитивы + до `neg_per_feed` негативов, до `context_rows` строк), скор — средний логит по наборам. На test
+каждая модель фолда берёт первые `test_draws` наборов. Нужен extra `kumo` (`structured-data-models` 0.2.1, веса
+`nvidia/Kumo-Relational` v1.0.1 скачиваются с Hugging Face при первом запуске) и GPU; только локально.
+
 ## MLflow
 
 Источник правды — папка запуска `$AVITO_WORK_DIR/runs/<id>/`; MLflow — её зеркало. Поэтому сервер
