@@ -101,6 +101,9 @@ def prepare_run(cfg: Config) -> tuple[Path, int, int]:
 
 
 def train(cfg: Config) -> dict:
+    if cfg.get("uncertainty_v4"):
+        from .uncertainty_v4 import train_uncertainty_v4
+        return train_uncertainty_v4(cfg)
     if cfg.get("risk"):
         from .risk import train_risk
         return train_risk(cfg)
