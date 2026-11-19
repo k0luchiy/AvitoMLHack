@@ -1,15 +1,15 @@
 ---
 id: E-20261119-kumo-icl
 hypothesis: H-039     # from HYPOTHESES.md
-status: draft            # draft | running | done | failed | abandoned
+status: done             # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-19
 baseline: E-20261114-lgb-covis
-decision: null           # accepted | rejected | inconclusive
+decision: rejected           # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.36728        # written by tools/train.py
+delta: -0.00982          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.01266, -0.00713] # written by tools/train.py
 ---
 
 # E-20261119-kumo-icl
@@ -30,9 +30,30 @@ H-039 — Kumo Relational (NVIDIA): in-context модель с контекст�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-19T19:33:41, commit `82f21aa`, артефакты: `/home/gintoki/projects/avito/work/runs/E-20261119-kumo-icl`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.36728** |
+| val NDCG@10 | 0.23914 |
+| val NDCG@30 | 0.30858 |
+| лучший шаг | 0 |
+| train: лент / строк | 14,423 / 1,389,971 |
+| признаков | 136 |
+| время обучения, с | 1340 |
+| Δ к `E-20261114-lgb-covis` (95% CI) | -0.00982 [-0.01266, -0.00713] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5696 (2693), 21-50: 0.4071 (3286), 51-100: 0.3255 (3138), 101-300: 0.2647 (5306)
+- history: 0: 0.3464 (194), 1-63: 0.3743 (1760), 64-255: 0.3691 (8293), 256: 0.3617 (4176)
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+**Отклонено** вместе с гипотезой (решение — по `E-20261119-blend-covis-kumo`).
+
+- OOF на полном val **0.36728** — выше ожидания (0.365) и на 0.0098 ниже `lgb-covis`, без обучения и без train: 8 наборов по 10 тыс. строк из val. Срезы равномерно ниже бустинга, сильнее всего на лентах без истории (0.3464).
+- Критерий запуска выполнен не полностью: в fp16 у **2.1% строк** (5 393 ленты из 14 423) есть ничьи внутри ленты; в одиночной метрике это даёт пессимистичный разрыв ничьих, в смеси z-скоров с другими моделями ничьи исчезают. Если к модели вернуться — считать в fp32 или добавлять малую поправку.
+- Сабмит на test не строился: скор нужен был только смеси, а смесь отклонена (~1 ч на 2.9 млн строк).
+- Время: 1340 с на 5 фолдов × 8 наборов на RTX 4050, видеопамять до ~1 ГБ.
