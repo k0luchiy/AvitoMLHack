@@ -63,6 +63,7 @@
 | H-044 | Uncertainty-driven feed routing и risk-gated rerank | feed-risk отделяет плохие ленты; gate/weighted blend могут улучшить NDCG за счёт выбора модели на ленту; risk-gated top-k может помочь там, где глобальный штраф вредил. | post-hoc, без обучения; ~1 мин на 5 фолдов. | неоднозначно | [E-20261120-uncertainty-v4](configs/E-20261120-uncertainty-v4/README.md) | 0.3705 | — |
 | H-045 | Feed-level risk: max/top-k и обучаемый gate | max/top-10 risk и P(bad feed) отделяют плохие ленты лучше среднего; обучаемый gate даёт Δ NDCG ≥ +0.001 к base и, возможно, к stage2. | post-hoc, 5 фолдов, 14k лент; ~2 мин. | неоднозначно | [E-20261120-uncertainty-v5](configs/E-20261120-uncertainty-v5/README.md) | 0.3705 | — |
 | H-046 | Top-k probability с class weights и threshold | top-10/top-30 membership будут иметь ненулевой precision/recall и распределение по 5% bins; NDCG не меняется (это диагностика). | 5 фолдов × 2 top-k binary модели, 40 шардов; ~10 мин. | неоднозначно | [E-20261120-topk-probability](configs/E-20261120-topk-probability/README.md) | — | — |
+| H-047 | Калибровка P(y=1) и positive weighting | isotonic-калибровка улучшит Brier/ECE, но не увеличит разделение; `scale_pos_weight` повысит p позитивов, но без калибровки сломает вероятности; NDCG изменится только если изменится порядок. | 2 binary-модели на 40 шардах (`weight=5`, `weight=10`) + OOF isotonic на val; ~10 мин. | неоднозначно | **[E-20261120-lgb-relevance-w10](configs/E-20261120-lgb-relevance-w10/README.md)**<br>[E-20261120-lgb-relevance-w5](configs/E-20261120-lgb-relevance-w5/README.md) | **0.3694**<br>0.3681 | -0.0004 [-0.0018, +0.0010]<br>-0.0017 [-0.0031, -0.0003] |
 <!-- table:end -->
 
 > **Примечание:** эксперименты `E-20261116-*` (H-029…H-032, drop-category в H-004, blend-40 в H-018) проведены на **40 train-шардах из 512**. Их абсолютные NDCG нельзя сравнивать с 170-шардовыми запусками; сравнимы только Δ внутри этой серии.
@@ -726,3 +727,9 @@ item-статистики только по лентам до 15.09 (покры�
 - Ожидание: top-10/top-30 membership будут иметь ненулевой precision/recall и распределение по 5% bins; NDCG не меняется (это диагностика).
 - Цена: 5 фолдов × 2 top-k binary модели, 40 шардов; ~10 мин.
 - План: target `y=1 & base_rank<=k`; LightGBM binary с `scale_pos_weight`; OOF p; isotonic; threshold max-F1; 5% equal-frequency bins.
+
+## H-047 — Калибровка P(y=1) и positive weighting
+- Почему: raw `P(y=1)` почти не выдаёт высокую уверенность (max 0.592) и переоценивает вероятность (ECE 0.029). Нужно разделить два вмешательства: калибровку p и `scale_pos_weight` (prior shift), который поднимает p для позитивов.
+- Ожидание: isotonic-калибровка улучшит Brier/ECE, но не увеличит разделение; `scale_pos_weight` повысит p позитивов, но без калибровки сломает вероятности; NDCG изменится только если изменится порядок.
+- Цена: 2 binary-модели на 40 шардах (`weight=5`, `weight=10`) + OOF isotonic на val; ~10 мин.
+- План: сравнить raw p, weighted p и calibrated p по Brier/ECE, max p, positive rate по 5% bins, precision/recall; NDCG — отдельно.
