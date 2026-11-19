@@ -60,6 +60,7 @@
 | H-041 | Relevance probability P(y=1) и её блендинг с base | `P(y=1)` в одиночку может быть ниже base; смесь `z(base) + z(P(y=1))` даёт Δ val NDCG ≥ +0.001 к `E-20261116-blend-40-2`, нижняя граница CI > 0. Если смесь не лучше — вероятность релевантности не добавляет к текущему base. | ~10 мин на binary LightGBM (40 шардов) + мгновенный blend; кэш не меняется. | неоднозначно | **[E-20261119-blend-relevance](configs/E-20261119-blend-relevance/README.md)**<br>[E-20261119-lgb-relevance](configs/E-20261119-lgb-relevance/README.md) | **0.3707**<br>0.3698 | +0.0001 [-0.0016, +0.0018]<br>+0.0028 [+0.0007, +0.0050] |
 | H-042 | Multi-task NN: ListMLE + BCE probability head | на 8-шардовом smoke модель обучается и выдаёт `score` + `probability`; val NDCG не обязана быть выше GBDT. Основной интерес — совместное обучение и качество вероятностной головы/калибровка. | CPU smoke 8 шардов, 600 шагов; полный запуск — GPU/долго. | неоднозначно | [E-20261119-nn-multitask-listmle](configs/E-20261119-nn-multitask-listmle/README.md) | 0.3548 | — |
 | H-043 | Multi-task NN: ListNet + BCE probability head | аналогично H-042; сравнить smoke NDCG и калибровку вероятности с H-042. | тот же smoke-бюджет. | неоднозначно | [E-20261119-nn-multitask-listnet](configs/E-20261119-nn-multitask-listnet/README.md) | 0.3564 | — |
+| H-044 | Uncertainty-driven feed routing и risk-gated rerank | feed-risk отделяет плохие ленты; gate/weighted blend могут улучшить NDCG за счёт выбора модели на ленту; risk-gated top-k может помочь там, где глобальный штраф вредил. | post-hoc, без обучения; ~1 мин на 5 фолдов. | неоднозначно | [E-20261120-uncertainty-v4](configs/E-20261120-uncertainty-v4/README.md) | 0.3705 | — |
 <!-- table:end -->
 
 > **Примечание:** эксперименты `E-20261116-*` (H-029…H-032, drop-category в H-004, blend-40 в H-018) проведены на **40 train-шардах из 512**. Их абсолютные NDCG нельзя сравнивать с 170-шардовыми запусками; сравнимы только Δ внутри этой серии.
@@ -705,3 +706,9 @@ item-статистики только по лентам до 15.09 (покры�
 - Ожидание: аналогично H-042; сравнить smoke NDCG и калибровку вероятности с H-042.
 - Цена: тот же smoke-бюджет.
 - План: `multitask=True`, `loss="listwise_softmax"`, `prob_weight=0.1`; те же артефакты.
+
+## H-044 — Uncertainty-driven feed routing и risk-gated rerank
+- Почему: риск/уверенность хорошо диагностируют ошибки, но линейный штраф не улучшил NDCG. Проверяем прикладные варианты: feed-level risk, выбор base/stage2 по риску ленты, risk-weighted blend и локальный штраф только в top-k.
+- Ожидание: feed-risk отделяет плохие ленты; gate/weighted blend могут улучшить NDCG за счёт выбора модели на ленту; risk-gated top-k может помочь там, где глобальный штраф вредил.
+- Цена: post-hoc, без обучения; ~1 мин на 5 фолдов.
+- План: H-040 risk OOF + base/stage2 predictions; 5 outer user folds; сравнение gate, weighted_blend, risk_gated_topk с base/stage2; 5% feed-risk bins.
