@@ -23,9 +23,10 @@ N_SIM = 4
 
 class NNRanker(nn.Module):
     def __init__(self, width: int = 128, layers: int = 2, heads: int = 4, dropout: float = 0.1,
-                 candidate_attention: bool = True):
+                 candidate_attention: bool = True, multitask: bool = False):
         super().__init__()
         self.candidate_attention = candidate_attention
+        self.multitask = multitask
         cat_dim = 16
         self.category = nn.Embedding(N_CATEGORY, cat_dim)
         self.candidate = nn.Sequential(
@@ -41,6 +42,8 @@ class NNRanker(nn.Module):
             for _ in range(layers))
         self.norm = nn.LayerNorm(width)
         self.score = nn.Sequential(nn.Linear(width + N_SIM, width), nn.GELU(), nn.Linear(width, 1))
+        # Multi-task probability head: P(y=1) per candidate, trained with BCE alongside the ranking loss.
+        self.probability = nn.Sequential(nn.Linear(width + N_SIM, width), nn.GELU(), nn.Linear(width, 1))
 
     @staticmethod
     def similarities(cand: torch.Tensor, user: torch.Tensor, hist: torch.Tensor, h_pad: torch.Tensor,
@@ -58,7 +61,7 @@ class NNRanker(nn.Module):
         recent = recent.masked_fill(none[:, None] | (recent < -1.5), 0.0)
         return torch.stack([to_user, best, mean, recent], dim=-1)
 
-    def forward(self, batch: dict) -> torch.Tensor:
+    def forward(self, batch: dict, return_prob: bool = False):
         cand = F.normalize(batch["c_emb"].float(), dim=-1)
         user = F.normalize(batch["user"].float(), dim=-1)
         hist = F.normalize(batch["h_emb"].float(), dim=-1)
@@ -82,7 +85,11 @@ class NNRanker(nn.Module):
         for layer in self.layers:
             x = layer(x, memory, tgt_mask=self_mask, tgt_key_padding_mask=c_pad, memory_key_padding_mask=m_pad)
         x = self.norm(x)
-        return self.score(torch.cat([x, sims], -1)).squeeze(-1)
+        pooled = torch.cat([x, sims], -1)
+        scores = self.score(pooled).squeeze(-1)
+        if return_prob:
+            return scores, self.probability(pooled).squeeze(-1)
+        return scores
 
     @staticmethod
     def _diagonal_only(n: int, device) -> torch.Tensor:

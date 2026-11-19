@@ -19,6 +19,7 @@ import numpy as np
 import polars as pl
 import torch
 from loguru import logger
+from torch.nn import functional as F
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
 from .. import losses as _losses  # noqa: F401  (registers losses)
@@ -30,10 +31,11 @@ from ..nn.model import NNRanker
 from .runner import Runner, finish, prepare_run
 
 DEFAULTS = dict(width=128, layers=2, heads=4, dropout=0.1, candidate_attention=True, loss="listwise_softmax",
+                multitask=False, prob_weight=0.1,
                 lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
                 eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, device="cuda", amp=True,
                 grad_clip=1.0)
-MODEL_KEYS = ("width", "layers", "heads", "dropout", "candidate_attention")
+MODEL_KEYS = ("width", "layers", "heads", "dropout", "candidate_attention", "multitask")
 N_INPUTS = len(CANDIDATE) - 1 + 1 + len(HISTORY)  # candidate fields without item_id, user embedding, history
 
 
@@ -81,6 +83,21 @@ def score_block(model: NNRanker, block: FeedBlock, batch_feeds: int, device, amp
         rows = batch["rows"]
         scores[rows[rows >= 0]] = out[rows >= 0]
     return scores
+
+
+@torch.inference_mode()
+def probability_block(model: NNRanker, block: FeedBlock, batch_feeds: int, device, amp: bool) -> np.ndarray:
+    """P(y=1) for every candidate row of the block (in block row order)."""
+    model.eval()
+    probability = np.zeros(len(block.item_id), np.float32)
+    order = np.argsort(block.sizes, kind="stable")
+    for start in range(0, len(order), batch_feeds):
+        batch = collate(block, order[start:start + batch_feeds])
+        with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp):
+            _, logits = model(to_device(batch, device), return_prob=True)
+        rows = batch["rows"]
+        probability[rows[rows >= 0]] = torch.sigmoid(logits.float()).cpu().numpy()[rows >= 0]
+    return probability
 
 
 def block_frame(block: FeedBlock) -> pl.DataFrame:
@@ -147,8 +164,17 @@ def train_nn(cfg: Config) -> dict:
     for step, batch in enumerate(loader, start=1):
         batch = to_device(batch, device)
         with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp):
-            scores = model(batch)
+            if params["multitask"]:
+                scores, probability_logits = model(batch, return_prob=True)
+            else:
+                scores = model(batch)
         loss = loss_fn(scores.float(), batch["target"], batch["c_pad"])
+        if params["multitask"]:
+            keep = ~batch["c_pad"]
+            bce = F.binary_cross_entropy_with_logits(
+                probability_logits[keep].float(), batch["target"][keep].float()
+            )
+            loss = loss + params["prob_weight"] * bce
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), params["grad_clip"])
@@ -171,6 +197,14 @@ def train_nn(cfg: Config) -> dict:
                 break
         if step >= total:
             break
+
+    if params["multitask"]:
+        if best_state is not None:
+            model.load_state_dict(best_state)
+        probability = probability_block(model, val, params["eval_batch_feeds"], device, amp)
+        block_frame(val).select("feed_id", "item_id").with_columns(
+            pl.Series("probability", probability)
+        ).write_parquet(out / "prob_pred.parquet")
 
     def save(folder: Path):
         folder.mkdir(parents=True, exist_ok=True)
