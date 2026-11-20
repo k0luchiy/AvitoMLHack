@@ -118,7 +118,8 @@ def _join_extra_versions(frame: pl.DataFrame, path, extra_dirs: list) -> pl.Data
 
 def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, seed: int,
                 dates: pl.Expr | None = None, stacked: pl.DataFrame | None = None,
-                extra_dirs: list | None = None, user_cat: pl.DataFrame | None = None) -> pl.DataFrame:
+                extra_dirs: list | None = None, user_cat: pl.DataFrame | None = None,
+                neg_large: int = 0, large_threshold: int = 0) -> pl.DataFrame:
     frame = pl.read_parquet(path)
     if extra_dirs:
         frame = _join_extra_versions(frame, path, extra_dirs)
@@ -144,8 +145,12 @@ def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, s
         if n_hard:
             frame = frame.with_columns(noise).filter(_hard_negative_keep(n_hard, neg_per_feed, data_cfg)).drop("_r")
         elif viewed is None:
+            budget = pl.lit(neg_per_feed)
+            if neg_large and large_threshold:
+                budget = pl.when(pl.len().over("feed_id") > large_threshold).then(pl.lit(neg_large)) \
+                    .otherwise(pl.lit(neg_per_feed))
             frame = frame.with_columns(noise).filter(
-                (pl.col("target") == 1) | (pl.col("_r").rank("ordinal").over(["feed_id", "target"]) <= neg_per_feed)
+                (pl.col("target") == 1) | (pl.col("_r").rank("ordinal").over(["feed_id", "target"]) <= budget)
             ).drop("_r")
         else:
             # Negatives only from the part of the feed the user likely saw: shown position (train `pos`)
@@ -278,7 +283,9 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean
     dates = _date_filter(data_cfg) if is_train else None
     with ThreadPoolExecutor(data_cfg.get("load_threads") or threads) as pool:  # fewer = lower peak memory, same rows
         parts = list(pool.map(
-            lambda a: _load_shard(a[1], data_cfg, stats, neg, seed + a[0], dates, stacked, extra_dirs, user_cat),
+            lambda a: _load_shard(a[1], data_cfg, stats, neg, seed + a[0], dates, stacked, extra_dirs, user_cat,
+                                  int(data_cfg.get("neg_per_feed_large") or 0),
+                                  int(data_cfg.get("large_feed_threshold") or 0)),
             enumerate(files)))
 
     if not is_train and data_cfg.get("pos_feature", False):

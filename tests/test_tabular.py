@@ -36,3 +36,22 @@ def test_pos_feature_uses_real_pos_in_train_and_constant_elsewhere(cache):
     assert train.features == val.features and "pos" in train.features
     assert train.frame["pos"].to_list() == [0, 5, 9, 2, 3]
     assert val.frame["pos"].unique().to_list() == [4]
+
+
+def test_targeted_negative_budget_for_large_feeds(tmp_path, monkeypatch):
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path))
+    folder = tmp_path / "features" / "t" / "train"
+    folder.mkdir(parents=True)
+    feed = [1] * 6 + [2] * 3
+    target = [1, 0, 0, 0, 0, 0, 1, 0, 0]
+    pl.DataFrame({
+        "feed_id": feed, "timestamp": [10] * 9, "user_id": [7] * 9,
+        "item_id": list(range(100, 109)), "category_id": pl.Series([1] * 9, dtype=pl.Int8),
+        "f1": [0.1] * 9, "target": pl.Series(target, dtype=pl.Int8),
+    }).write_parquet(folder / "0000.parquet")
+    cfg = {"feature_version": "t", "context": False, "neg_per_feed": 1,
+           "neg_per_feed_large": 3, "large_feed_threshold": 4}
+    frame = load_table("train", cfg, seed=0).frame
+    counts = frame.group_by("feed_id").agg((pl.col("target") == 0).sum().alias("neg"))
+    neg = dict(zip(counts["feed_id"].to_list(), counts["neg"].to_list()))
+    assert neg[1] == 3 and neg[2] == 1
