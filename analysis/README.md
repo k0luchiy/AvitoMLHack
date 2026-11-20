@@ -60,6 +60,7 @@ analysis/outputs/
 | `11_report.py` | сборка `report.md` |
 | `12_feature_importance.py` | config-specific разбор `feature_importance.json`: топ признаков, группы, концентрация; в отчёт пишутся experiment id, путь и sha256 конфига, feature version и git state |
 | `13_feature_research.py` | полное исследование фич: importance по всем запускам, стабильность, избыточность, NaN, сдвиг, рекомендации |
+| `14_error_anatomy.py` | полный портрет NDCG-loss: позитивы vs негативы, инверсии, сегменты, confidence, худшие ленты |
 
 ## Feature importance по конкретному запуску
 
@@ -87,6 +88,20 @@ uv run --with-requirements analysis/requirements.txt python analysis/scripts/13_
 
 Результаты: `analysis/outputs/report/feature_research.md`,
 `feature_research_*.csv` и графики `feature_research_*.png`.
+
+## Анатомия ошибки
+
+`14_error_anatomy.py` разбирает суммарный NDCG-loss базовой модели `E-20261116-blend-40-2`
+на positive-side loss (точная потеря discount позитивов) и negative-side mechanism
+(инверсии «негатив выше позитива», top-k occupancy), затем срезает по размеру ленты,
+длине истории, числу позитивов, базовому rank, покрытию item stats, confidence и худшим лентам:
+
+```bash
+uv run python analysis/scripts/14_error_anatomy.py
+```
+
+Результаты: `analysis/outputs/report/error_anatomy.md`,
+`error_anatomy_*.csv` и `error_anatomy.json`.
 
 ## Ограничения
 

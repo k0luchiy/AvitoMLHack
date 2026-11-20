@@ -1,0 +1,3 @@
+stats_coverage,candidates,positives,positive_loss,neg_inversions,mean_rank,mean_confidence,mean_feed_loss,loss_share
+covered,909509,15409,6469.5977,506939,83.0723412302682,0.48450074,0.70926285,0.71262026
+missing,480462,6574,2609.0051,244546,92.19971610658075,0.5608106,0.7057637,0.28737953

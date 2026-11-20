@@ -1,0 +1,32 @@
+{
+  "summary": {
+    "base_run": "E-20261116-blend-40-2",
+    "confidence_run": "E-20261120-wild-guess",
+    "feeds": 14423,
+    "candidates": 1389971,
+    "positives": 21983,
+    "negatives": 1367988,
+    "ndcg": 0.3705467190124727,
+    "total_loss": 9078.604671683106,
+    "positive_loss": 9078.60546875,
+    "positives_affected": 20432,
+    "positive_loss_per_affected": 0.44433262944221497,
+    "neg_inversions": 751485,
+    "negatives_with_inversion": 508462,
+    "neg_top10": 132855,
+    "neg_top30": 363502,
+    "pos_out_top30": 8081,
+    "mean_feed_loss": 0.6294532809875273,
+    "median_feed_loss": 0.7109351736821121
+  },
+  "base": {
+    "experiment": "E-20261116-blend-40-2",
+    "config": "configs/E-20261116-blend-40-2/config.py",
+    "config_sha": "056f55a9d67adb3a022f99cae8e4d0c9ba38dd6f9f44342cc2399110a87f0492",
+    "run_config_sha": "df914ae1d5c98c2d2d99f67ddbcc6cb8a4db510c7823c552d52bc8c83e85a905",
+    "feature_version": "v1",
+    "n_features": 127,
+    "best_step": 0,
+    "git_commit": "a41f20dd404a29b230687f2aea3e19e3bb5e6646"
+  }
+}

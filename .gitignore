@@ -52,3 +52,6 @@ temp/
 !analysis/outputs/
 !analysis/outputs/**
 analysis/outputs/report/report.html
+
+# Row-level error anatomy is generated locally; too large for git.
+analysis/outputs/csv/error_anatomy_rows.csv
