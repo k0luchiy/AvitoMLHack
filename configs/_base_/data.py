@@ -9,7 +9,8 @@ data = dict(
     neg_hard_per_feed=0,     # train only: of neg_per_feed, up to N hardest by mean in-feed rank of neg_hard_columns (H-016)
     neg_hard_columns=["h_max", "cos"],  # need context features (<col>_rk) for these columns
     neg_viewed_margin=None,  # train only: negatives only with pos <= last click pos + margin (None = whole feed)
-    feed_weight=None,        # None | "balanced" | "sqrt": per-feed total sample weight (LGBM regular runs)
+    feed_weight=None,        # None | "balanced" | "sqrt" | "size_power": sample weight (LGBM regular runs)
+    feed_weight_alpha=0.5,   # size_power exponent
     count_ratios=False,      # add h_cnt_*/h_n*/u_n normalized by hist_len
     context=True,            # in-feed rank / deviation features
     context_columns=None,    # None = avito_rank.features.context.DEFAULT_COLUMNS
