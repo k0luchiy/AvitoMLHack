@@ -1,0 +1,8 @@
+family,features,mean_share,top_feature,top_share,group
+in_feed_context,49,0.44833804323010806,feed_size,0.1559910002548056,binary_relevance
+history,42,0.2737272839332494,h_max32,0.051718941889212285,binary_relevance
+category,17,0.15433965921083784,category_id,0.08942212650954974,binary_relevance
+base_f,5,0.09069756549493271,f5,0.04897407358930087,binary_relevance
+item_stats,6,0.01645984168342067,it_pos,0.005023454280573234,binary_relevance
+candidate_set,3,0.009494712710333876,cc_max,0.007541847249903723,binary_relevance
+user_item,5,0.006942893737117456,cos,0.0024358188760104766,binary_relevance

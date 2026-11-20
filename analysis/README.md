@@ -59,6 +59,7 @@ analysis/outputs/
 | `10_model_comparison.py` | лидерборд экспериментов и модель vs бейзлайны |
 | `11_report.py` | сборка `report.md` |
 | `12_feature_importance.py` | config-specific разбор `feature_importance.json`: топ признаков, группы, концентрация; в отчёт пишутся experiment id, путь и sha256 конфига, feature version и git state |
+| `13_feature_research.py` | полное исследование фич: importance по всем запускам, стабильность, избыточность, NaN, сдвиг, рекомендации |
 
 ## Feature importance по конкретному запуску
 
@@ -72,6 +73,20 @@ uv run --with-requirements analysis/requirements.txt python analysis/scripts/12_
 
 Результаты: `analysis/outputs/report/feature_importance_<E-id>.md`, общий
 `feature_importance_comparison.md` и CSV в `analysis/outputs/csv/`.
+
+## Полное исследование фич
+
+`13_feature_research.py` собирает все запуски с `feature_importance.json`, разбивает их
+на группы (ranking full-127, hist-v1, ablation, added features, stage2, binary relevance),
+считает стабильность важных признаков, family shares, добавляет quality/correlation/VIF/shift
+таблицы из предыдущих скриптов и пишет рекомендации:
+
+```bash
+uv run --with-requirements analysis/requirements.txt python analysis/scripts/13_feature_research.py
+```
+
+Результаты: `analysis/outputs/report/feature_research.md`,
+`feature_research_*.csv` и графики `feature_research_*.png`.
 
 ## Ограничения
 

@@ -18,7 +18,8 @@ for script in \
   analysis/scripts/08_model_diagnostics.py \
   analysis/scripts/09_error_analysis.py \
   analysis/scripts/10_model_comparison.py \
-  analysis/scripts/11_report.py
+  analysis/scripts/11_report.py \
+  analysis/scripts/13_feature_research.py
 do
   echo "============================================================"
   echo "== $script"
@@ -27,4 +28,4 @@ do
 done
 
 echo
-echo "Done. See analysis/outputs/report/report.md"
+echo "Done. See analysis/outputs/report/report.md and feature_research.md"

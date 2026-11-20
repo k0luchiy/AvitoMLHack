@@ -1,0 +1,8 @@
+family,features,mean_share,top_feature,top_share,group
+in_feed_context,49,0.4244735663251616,f1_dm,0.04051426361947524,drop_ablations
+history,42,0.22710901667762096,h_max_s1,0.03201995311319857,drop_ablations
+category,17,0.1851423661131172,category_id,0.12733307837326052,drop_ablations
+base_f,5,0.07917445982065946,f5,0.03301961060559457,drop_ablations
+item_stats,6,0.031936686190846844,it_ctr_debiased,0.006291852789597395,drop_ablations
+candidate_set,3,0.029790030464875758,cc_max,0.018540507659425158,drop_ablations
+user_item,5,0.02237387440771827,dot,0.01063729067330118,drop_ablations
