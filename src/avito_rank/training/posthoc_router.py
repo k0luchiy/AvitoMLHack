@@ -144,7 +144,7 @@ def train_posthoc_router(cfg: Config) -> dict:
 
     # H-054 signal: sum of OOF P(y=1) per feed from the relevance model.
     expected_pos = np.zeros(len(feed), np.float64)
-    if "relevance_run" in r:
+    if r.get("relevance_run"):
         p = pl.read_parquet(run_dir(r["relevance_run"]) / "val_pred.parquet").select(
             "feed_id", "item_id", pl.col("score").alias("p")
         )
@@ -156,7 +156,7 @@ def train_posthoc_router(cfg: Config) -> dict:
     grid = [float(x) for x in r.get("threshold_grid", [0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5])]
     k = int(r.get("topk", 30))
     modes = list(r.get("modes", ["disagreement", "disagreement_large", "expected_pos"]))
-    if "expected_pos" in modes and "relevance_run" not in r:
+    if "expected_pos" in modes and not r.get("relevance_run"):
         modes.remove("expected_pos")
 
     base_report, stage_report = ndcg_report(feed, base_s, target), ndcg_report(feed, stage_s, target)
