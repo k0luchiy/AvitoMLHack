@@ -101,6 +101,9 @@ def prepare_run(cfg: Config) -> tuple[Path, int, int]:
 
 
 def train(cfg: Config) -> dict:
+    if cfg.get("wild_guess"):
+        from .wild_guess import train_wild_guess
+        return train_wild_guess(cfg)
     if cfg.get("topk"):
         from .topk import train_topk
         return train_topk(cfg)
