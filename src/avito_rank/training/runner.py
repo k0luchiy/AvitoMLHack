@@ -66,19 +66,56 @@ class Runner:
         return metrics
 
 
-def _slices(val: pl.DataFrame, per_feed: np.ndarray, feeds: np.ndarray) -> dict:
-    info = val.group_by("feed_id").agg(pl.len().alias("size"), pl.col("hist_len").first().alias("hist")) \
-        if "hist_len" in val.columns else val.group_by("feed_id").agg(pl.len().alias("size"), pl.lit(-1).alias("hist"))
+def _slices(val: pl.DataFrame, per_feed: np.ndarray, feeds: np.ndarray, score: np.ndarray | None = None) -> dict:
+    """H-055: fixed segment metrics — feed size, n_pos, history, top-30 recall and
+    positive loss outside top-30. Segments are defined before any run, never tuned after."""
+    agg = [pl.len().alias("size")]
+    if "hist_len" in val.columns:
+        agg.append(pl.col("hist_len").first().alias("hist"))
+    else:
+        agg.append(pl.lit(-1).alias("hist"))
+    if "target" in val.columns:
+        agg.append(pl.col("target").sum().alias("n_pos"))
+    else:
+        agg.append(pl.lit(1).alias("n_pos"))
+    info = val.group_by("feed_id").agg(agg)
     frame = pl.DataFrame({"feed_id": feeds, "v": per_feed}).join(info, on="feed_id")
+
+    if score is not None and "target" in val.columns:
+        ranked = val.select("feed_id", "item_id").with_columns(pl.Series("score", np.asarray(score)))
+        joined = val.select("feed_id", "item_id", "target").join(ranked, on=["feed_id", "item_id"])
+        joined = joined.with_columns(
+            pl.col("score").rank("ordinal", descending=True).over("feed_id").alias("rank")
+        ).with_columns((pl.col("target") * (pl.col("rank") <= 30)).alias("hit"))
+        rec = joined.group_by("feed_id").agg(
+            pl.col("target").sum().alias("pos"), pl.col("hit").sum().alias("hits")
+        )
+        rec = rec.with_columns(
+            pl.when(pl.col("pos") > 0).then(pl.col("hits") / pl.col("pos")).otherwise(1.0).alias("recall30"),
+            (pl.col("pos") - pl.col("hits")).alias("miss30"),
+        ).select("feed_id", "recall30", "miss30")
+        frame = frame.join(rec, on="feed_id")
+    else:
+        frame = frame.with_columns(pl.lit(0.0).alias("recall30"), pl.lit(0).alias("miss30"))
+
     frame = frame.with_columns(
         pl.col("size").cut([20, 50, 100], labels=["5-20", "21-50", "51-100", "101-300"]).alias("feed_size"),
         pl.col("hist").cut([0, 63, 255], labels=["0", "1-63", "64-255", "256"]).alias("history"),
+        pl.col("n_pos").cut([1, 2, 3], labels=["1", "2", "3", "4+"]).alias("n_pos_bin"),
     )
-    return {
-        col: {str(r[col]): {"ndcg": round(r["v"], 5), "feeds": r["n"]}
-              for r in frame.group_by(col).agg(pl.col("v").mean(), pl.len().alias("n")).sort(col).iter_rows(named=True)}
-        for col in ("feed_size", "history")
-    }
+    out = {}
+    for col in ("feed_size", "history", "n_pos_bin"):
+        groups = {}
+        for r in frame.group_by(col).agg(
+            pl.col("v").mean().alias("ndcg"), pl.col("recall30").mean().alias("recall30"),
+            pl.col("miss30").sum().alias("miss30"), pl.len().alias("n"),
+        ).sort(col).iter_rows(named=True):
+            groups[str(r[col])] = {
+                "ndcg": round(r["ndcg"], 5), "recall30": round(r["recall30"], 5),
+                "miss30": int(r["miss30"]), "feeds": r["n"],
+            }
+        out[col] = groups
+    return out
 
 
 def _save_results(out: Path, results: dict, readme: Path | None) -> None:
@@ -138,6 +175,9 @@ def _oof_train_weights(cfg: Config, X: np.ndarray, y: np.ndarray, feed: np.ndarr
 
 
 def train(cfg: Config) -> dict:
+    if cfg.get("posthoc_router"):
+        from .posthoc_router import train_posthoc_router
+        return train_posthoc_router(cfg)
     if cfg.get("wild_guess"):
         from .wild_guess import train_wild_guess
         return train_wild_guess(cfg)
@@ -234,11 +274,12 @@ def finish(cfg: Config, out: Path, runner: Runner, val_frame: pl.DataFrame, trai
     exp = cfg.experiment
     pred = runner.best_pred
     feeds, per_feed = ndcg_per_feed(runner.val_feed, pred, runner.val_y)
+    slices = _slices(val_frame, per_feed, feeds, pred)
     results = {
         "experiment": exp.id, "hypothesis": exp.get("hypothesis"), "started": runner.started_at,
         "finished": datetime.now().isoformat(timespec="seconds"),
         "git": runner.git, "feature_version": cfg.data.feature_version, "train": train_info,
-        "best_step": runner.best["step"], "val": runner.best["metrics"], "slices": _slices(val_frame, per_feed, feeds),
+        "best_step": runner.best["step"], "val": runner.best["metrics"], "slices": slices,
         "train_time_sec": round(fit_seconds), "n_features": n_features,
     }
     pred_frame = val_frame.select("feed_id", "item_id").with_columns(pl.Series("score", pred))

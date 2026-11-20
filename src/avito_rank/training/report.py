@@ -43,7 +43,13 @@ def render(results: dict, run_path: Path) -> str:
         lines.append(f"| MLflow run | `{results['mlflow']['run_id']}` |")
     lines += ["", "Срезы val NDCG:", ""]
     for name, groups in results["slices"].items():
-        lines.append(f"- {name}: " + ", ".join(f"{k}: {v['ndcg']:.4f} ({v['feeds']})" for k, v in groups.items()))
+        parts = []
+        for k, v in groups.items():
+            s = f"{k}: {v['ndcg']:.4f} ({v['feeds']})"
+            if "recall30" in v:
+                s += f", recall@30 {v['recall30']:.3f}, miss@30 {v['miss30']}"
+            parts.append(s)
+        lines.append(f"- {name}: " + ", ".join(parts))
     return "\n".join(lines)
 
 
