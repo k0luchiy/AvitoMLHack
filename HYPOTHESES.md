@@ -65,6 +65,7 @@
 | H-046 | Top-k probability с class weights и threshold | top-10/top-30 membership будут иметь ненулевой precision/recall и распределение по 5% bins; NDCG не меняется (это диагностика). | 5 фолдов × 2 top-k binary модели, 40 шардов; ~10 мин. | неоднозначно | [E-20261120-topk-probability](configs/E-20261120-topk-probability/README.md) | — | — |
 | H-047 | Калибровка P(y=1) и positive weighting | isotonic-калибровка улучшит Brier/ECE, но не увеличит разделение; `scale_pos_weight` повысит p позитивов, но без калибровки сломает вероятности; NDCG изменится только если изменится порядок. | 2 binary-модели на 40 шардах (`weight=5`, `weight=10`) + OOF isotonic на val; ~10 мин. | неоднозначно | **[E-20261120-lgb-relevance-w10](configs/E-20261120-lgb-relevance-w10/README.md)**<br>[E-20261120-lgb-relevance-w5](configs/E-20261120-lgb-relevance-w5/README.md) | **0.3694**<br>0.3681 | -0.0004 [-0.0018, +0.0010]<br>-0.0017 [-0.0031, -0.0003] |
 | H-048 | Мягкий upweight крупных лент | α>0 улучшает NDCG на крупных лентах без сильной просадки маленьких; общий Δ ≥ +0.001. Если нет — сегментные веса не помогают. | 2 обучения на 40 шардах, ~16 мин; кэш не меняется. | отклонена | **[E-20261120-lgb-sizeweight-a05](configs/E-20261120-lgb-sizeweight-a05/README.md)**<br>[E-20261120-lgb-sizeweight-a10](configs/E-20261120-lgb-sizeweight-a10/README.md) | **0.3660**<br>0.3659 | -0.0010 [-0.0033, +0.0012]<br>-0.0011 [-0.0036, +0.0011] |
+| H-049 | Wild-guess suppression через confidence shrinkage/fallback | confidence-aware shrinkage или fallback на stage2 для low-confidence top-k кандидатов даёт Δ NDCG ≥ +0.001 к base и/или stage2; если нет — confidence не помогает в ranking даже локально. | 5 binary-моделей confidence на 40 шардах + post-hoc shrinkage; ~10 мин. | неоднозначно | [E-20261120-wild-guess](configs/E-20261120-wild-guess/README.md) | 0.3705 | — |
 <!-- table:end -->
 
 > **Примечание:** эксперименты `E-20261116-*` (H-029…H-032, drop-category в H-004, blend-40 в H-018) проведены на **40 train-шардах из 512**. Их абсолютные NDCG нельзя сравнивать с 170-шардовыми запусками; сравнимы только Δ внутри этой серии.
@@ -740,3 +741,9 @@ item-статистики только по лентам до 15.09 (покры�
 - Ожидание: α>0 улучшает NDCG на крупных лентах без сильной просадки маленьких; общий Δ ≥ +0.001. Если нет — сегментные веса не помогают.
 - Цена: 2 обучения на 40 шардах, ~16 мин; кэш не меняется.
 - План: `data.feed_weight="size_power"`, `alpha=0.5/1.0`, clip [0.5,1.5], mean 1; сравнение с item-stats-40; NDCG по feed_size.
+
+## H-049 — Wild-guess suppression через confidence shrinkage/fallback
+- Почему: низкоуверенные ошибки частые, но дешёвые; высокоуверенные — редкие, но дорогие. Офлайн-random exploration не работает; вместо random применяем shrinkage/fallback только к top-k кандидатам.
+- Ожидание: confidence-aware shrinkage или fallback на stage2 для low-confidence top-k кандидатов даёт Δ NDCG ≥ +0.001 к base и/или stage2; если нет — confidence не помогает в ranking даже локально.
+- Цена: 5 binary-моделей confidence на 40 шардах + post-hoc shrinkage; ~10 мин.
+- План: OOF `P(error)`; `shrink_top10/30` (λ на других фолдах); `fallback_top10/30` на stage2 при confidence<threshold; сравнение с base/stage2.
