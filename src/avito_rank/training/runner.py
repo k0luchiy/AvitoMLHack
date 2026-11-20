@@ -24,7 +24,7 @@ from ..features.tabular import load_table, pos_averaged
 from ..metrics import ndcg_per_feed, ndcg_report, paired_bootstrap
 from ..tracking.hypotheses import update as update_hypotheses
 from .report import update_readme
-from .weights import feed_weights
+from .weights import feed_weights, size_power_weights
 
 
 def git_state() -> dict:
@@ -144,7 +144,14 @@ def train(cfg: Config) -> dict:
     if mode := cfg.data.get("feed_weight"):
         if not getattr(model, "supports_weights", False):
             raise ValueError(f"data.feed_weight={mode!r} is not supported by {type(model).__name__}")
-        fit_kwargs["weight"] = feed_weights(groups, mode)
+        if mode == "size_power":
+            if "feed_size" not in features:
+                raise ValueError("data.feed_weight='size_power' needs the feed_size feature (context=True)")
+            fit_kwargs["weight"] = size_power_weights(
+                X[:, features.index("feed_size")], float(cfg.data.get("feed_weight_alpha", 0.5))
+            )
+        else:
+            fit_kwargs["weight"] = feed_weights(groups, mode)
     del train_table
     val_table = load_table("val", cfg.data)
     if features != val_table.features:
