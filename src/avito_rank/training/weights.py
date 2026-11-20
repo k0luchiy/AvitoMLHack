@@ -8,7 +8,7 @@ comparable with an unweighted run.
 """
 import numpy as np
 
-MODES = ("balanced", "sqrt", "size_power")
+MODES = ("balanced", "sqrt", "size_power", "single_pos", "error_aware", "inversion_proxy")
 
 
 def feed_weights(groups: np.ndarray, mode: str) -> np.ndarray:
@@ -35,4 +35,37 @@ def size_power_weights(feed_size: np.ndarray, alpha: float = 0.5,
     median = float(np.median(size))
     weights = np.power(size / median, float(alpha))
     weights = np.clip(weights, low, high)
+    return weights * (len(weights) / weights.sum())
+
+
+def single_pos_weights(positives_per_feed: np.ndarray, alpha: float = 1.0) -> np.ndarray:
+    """H-051: upweight rows/feeds that contain exactly one positive."""
+    p = np.asarray(positives_per_feed, np.float64)
+    if p.ndim != 1 or len(p) == 0:
+        raise ValueError("positives_per_feed must be a non-empty 1-D array")
+    weights = 1.0 + float(alpha) * (p == 1).astype(np.float64)
+    return weights * (len(weights) / weights.sum())
+
+
+def inversion_proxy_weights(pos: np.ndarray, target: np.ndarray, alpha: float = 1.0) -> np.ndarray:
+    """H-057 proxy: upweight negatives shown high in train (`pos` is train-only, loss-only)."""
+    p = np.asarray(pos, np.float64)
+    y = np.asarray(target)
+    if p.ndim != 1 or y.ndim != 1 or len(p) != len(y) or len(p) == 0:
+        raise ValueError("pos and target must be non-empty arrays of the same length")
+    neg = y == 0
+    weights = np.ones(len(y), np.float64)
+    weights[neg] += float(alpha) / np.log2(np.maximum(p[neg], 0) + 2.0)
+    return weights * (len(weights) / weights.sum())
+
+
+def error_aware_weights(loss_per_feed: np.ndarray, alpha: float = 1.0, top_q: float = 0.2) -> np.ndarray:
+    """H-056: upweight feeds with high OOF base NDCG loss."""
+    loss = np.asarray(loss_per_feed, np.float64)
+    if loss.ndim != 1 or len(loss) == 0:
+        raise ValueError("loss_per_feed must be a non-empty 1-D array")
+    if not (0 < top_q <= 1):
+        raise ValueError("top_q must be in (0, 1]")
+    threshold = float(np.quantile(loss, 1.0 - top_q))
+    weights = 1.0 + float(alpha) * (loss >= threshold).astype(np.float64)
     return weights * (len(weights) / weights.sum())

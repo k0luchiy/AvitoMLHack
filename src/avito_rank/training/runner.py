@@ -11,6 +11,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import lightgbm as lgb
 import numpy as np
 import polars as pl
 from loguru import logger
@@ -24,7 +25,8 @@ from ..features.tabular import load_table, pos_averaged
 from ..metrics import ndcg_per_feed, ndcg_report, paired_bootstrap
 from ..tracking.hypotheses import update as update_hypotheses
 from .report import update_readme
-from .weights import feed_weights, size_power_weights
+from .weights import (error_aware_weights, feed_weights, inversion_proxy_weights,
+                      single_pos_weights, size_power_weights)
 
 
 def git_state() -> dict:
@@ -100,6 +102,41 @@ def prepare_run(cfg: Config) -> tuple[Path, int, int]:
     return out, sink, seed
 
 
+def _group_sizes(feed: np.ndarray) -> np.ndarray:
+    """Sizes of consecutive row runs in an array sorted by feed."""
+    if len(feed) == 0:
+        return np.array([], dtype=np.int64)
+    changes = np.flatnonzero(feed[1:] != feed[:-1]) + 1
+    return np.diff(np.r_[0, changes, len(feed)])
+
+
+def _oof_train_weights(cfg: Config, X: np.ndarray, y: np.ndarray, feed: np.ndarray, seed: int) -> np.ndarray:
+    """H-056: OOF base scores on train -> per-feed NDCG loss -> row weights (no val leakage)."""
+    rcfg = cfg.data
+    folds = int(rcfg.get("oof_folds", 5))
+    rounds = int(rcfg.get("oof_rounds", 100))
+    ids = np.unique(feed)
+    assignment = np.random.default_rng(seed + 777).permutation(len(ids)) % folds
+    feed_fold = dict(zip(ids, assignment))
+    row_fold = np.array([feed_fold[int(f)] for f in feed], np.int8)
+    oof = np.zeros(len(y), np.float32)
+    params = {**dict(cfg.model.params), "verbose": -1, "metric": "None", "seed": seed}
+    for k in range(folds):
+        fit, held = row_fold != k, row_fold == k
+        if not held.any():
+            continue
+        dataset = lgb.Dataset(X[fit], label=y[fit], group=_group_sizes(feed[fit]), free_raw_data=True)
+        model = lgb.train(params, dataset, num_boost_round=rounds)
+        oof[held] = model.predict(X[held])
+    feed_ids, ndcg = ndcg_per_feed(feed, oof, y)
+    feed_loss = 1.0 - ndcg
+    w_feed = error_aware_weights(
+        feed_loss, float(rcfg.get("error_weight_alpha", 1.0)), float(rcfg.get("error_weight_top_q", 0.2))
+    )
+    feed_w = dict(zip(feed_ids.tolist(), w_feed.tolist()))
+    return np.array([feed_w[int(f)] for f in feed], np.float64)
+
+
 def train(cfg: Config) -> dict:
     if cfg.get("wild_guess"):
         from .wild_guess import train_wild_guess
@@ -152,6 +189,18 @@ def train(cfg: Config) -> dict:
                 raise ValueError("data.feed_weight='size_power' needs the feed_size feature (context=True)")
             fit_kwargs["weight"] = size_power_weights(
                 X[:, features.index("feed_size")], float(cfg.data.get("feed_weight_alpha", 0.5))
+            )
+        elif mode == "single_pos":
+            pos = train_table.frame.group_by("feed_id").agg(pl.col("target").sum().alias("_pos"))
+            positives = train_table.frame.select("feed_id").join(pos, on="feed_id", how="left", maintain_order="left")
+            fit_kwargs["weight"] = single_pos_weights(
+                positives["_pos"].to_numpy(), float(cfg.data.get("pos_weight_alpha", 1.0))
+            )
+        elif mode == "error_aware":
+            fit_kwargs["weight"] = _oof_train_weights(cfg, X, y, train_table.frame["feed_id"].to_numpy(), seed)
+        elif mode == "inversion_proxy":
+            fit_kwargs["weight"] = inversion_proxy_weights(
+                train_table.frame["pos"].to_numpy(), y, float(cfg.data.get("inversion_alpha", 1.0))
             )
         else:
             fit_kwargs["weight"] = feed_weights(groups, mode)

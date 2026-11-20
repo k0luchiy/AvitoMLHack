@@ -6,11 +6,19 @@ data = dict(
     extra_feature_versions=[],  # caches built with only new blocks, joined by (feed_id, item_id); v1 stays as is
     train_files=40,          # train shards used for fitting (each ~6.1k feeds, random in time)
     neg_per_feed=40,         # train only: keep all positives + up to N random negatives per feed
+    neg_per_feed_large=0,    # H-050: neg budget for feeds with len > large_feed_threshold (0 = disabled)
+    large_feed_threshold=0,  # H-050: feed size above which neg_per_feed_large applies
     neg_hard_per_feed=0,     # train only: of neg_per_feed, up to N hardest by mean in-feed rank of neg_hard_columns (H-016)
     neg_hard_columns=["h_max", "cos"],  # need context features (<col>_rk) for these columns
     neg_viewed_margin=None,  # train only: negatives only with pos <= last click pos + margin (None = whole feed)
     feed_weight=None,        # None | "balanced" | "sqrt" | "size_power": sample weight (LGBM regular runs)
     feed_weight_alpha=0.5,   # size_power exponent
+    pos_weight_alpha=1.0,    # H-051: additional weight for feeds with exactly one positive
+    oof_folds=5,             # H-056: folds for OOF base scores on train
+    oof_rounds=100,          # H-056: boosting rounds for OOF models
+    error_weight_alpha=1.0,  # H-056: extra weight for high-loss feeds
+    error_weight_top_q=0.2,  # H-056: top share of high-loss feeds
+    inversion_alpha=1.0,     # H-057: strength of position-weighted negatives
     count_ratios=False,      # add h_cnt_*/h_n*/u_n normalized by hist_len
     context=True,            # in-feed rank / deviation features
     context_columns=None,    # None = avito_rank.features.context.DEFAULT_COLUMNS
