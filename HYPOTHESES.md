@@ -64,6 +64,7 @@
 | H-045 | Feed-level risk: max/top-k и обучаемый gate | max/top-10 risk и P(bad feed) отделяют плохие ленты лучше среднего; обучаемый gate даёт Δ NDCG ≥ +0.001 к base и, возможно, к stage2. | post-hoc, 5 фолдов, 14k лент; ~2 мин. | неоднозначно | [E-20261120-uncertainty-v5](configs/E-20261120-uncertainty-v5/README.md) | 0.3705 | — |
 | H-046 | Top-k probability с class weights и threshold | top-10/top-30 membership будут иметь ненулевой precision/recall и распределение по 5% bins; NDCG не меняется (это диагностика). | 5 фолдов × 2 top-k binary модели, 40 шардов; ~10 мин. | неоднозначно | [E-20261120-topk-probability](configs/E-20261120-topk-probability/README.md) | — | — |
 | H-047 | Калибровка P(y=1) и positive weighting | isotonic-калибровка улучшит Brier/ECE, но не увеличит разделение; `scale_pos_weight` повысит p позитивов, но без калибровки сломает вероятности; NDCG изменится только если изменится порядок. | 2 binary-модели на 40 шардах (`weight=5`, `weight=10`) + OOF isotonic на val; ~10 мин. | неоднозначно | **[E-20261120-lgb-relevance-w10](configs/E-20261120-lgb-relevance-w10/README.md)**<br>[E-20261120-lgb-relevance-w5](configs/E-20261120-lgb-relevance-w5/README.md) | **0.3694**<br>0.3681 | -0.0004 [-0.0018, +0.0010]<br>-0.0017 [-0.0031, -0.0003] |
+| H-048 | Мягкий upweight крупных лент | α>0 улучшает NDCG на крупных лентах без сильной просадки маленьких; общий Δ ≥ +0.001. Если нет — сегментные веса не помогают. | 2 обучения на 40 шардах, ~16 мин; кэш не меняется. | отклонена | **[E-20261120-lgb-sizeweight-a05](configs/E-20261120-lgb-sizeweight-a05/README.md)**<br>[E-20261120-lgb-sizeweight-a10](configs/E-20261120-lgb-sizeweight-a10/README.md) | **0.3660**<br>0.3659 | -0.0010 [-0.0033, +0.0012]<br>-0.0011 [-0.0036, +0.0011] |
 <!-- table:end -->
 
 > **Примечание:** эксперименты `E-20261116-*` (H-029…H-032, drop-category в H-004, blend-40 в H-018) проведены на **40 train-шардах из 512**. Их абсолютные NDCG нельзя сравнивать с 170-шардовыми запусками; сравнимы только Δ внутри этой серии.
@@ -733,3 +734,9 @@ item-статистики только по лентам до 15.09 (покры�
 - Ожидание: isotonic-калибровка улучшит Brier/ECE, но не увеличит разделение; `scale_pos_weight` повысит p позитивов, но без калибровки сломает вероятности; NDCG изменится только если изменится порядок.
 - Цена: 2 binary-модели на 40 шардах (`weight=5`, `weight=10`) + OOF isotonic на val; ~10 мин.
 - План: сравнить raw p, weighted p и calibrated p по Brier/ECE, max p, positive rate по 5% bins, precision/recall; NDCG — отдельно.
+
+## H-048 — Мягкий upweight крупных лент
+- Почему: крупные ленты (101–300) дают 42.7% всего NDCG-loss и чуть выше error rate, но глобальный feed-balanced H-034 навредил. Проверяем мягкий upweight `(feed_size/median)^α` с α=0.5/1.0 вместо выравнивания.
+- Ожидание: α>0 улучшает NDCG на крупных лентах без сильной просадки маленьких; общий Δ ≥ +0.001. Если нет — сегментные веса не помогают.
+- Цена: 2 обучения на 40 шардах, ~16 мин; кэш не меняется.
+- План: `data.feed_weight="size_power"`, `alpha=0.5/1.0`, clip [0.5,1.5], mean 1; сравнение с item-stats-40; NDCG по feed_size.
