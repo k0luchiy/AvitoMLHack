@@ -40,6 +40,7 @@ AvitoMLHack/
 │   ├── build_features.py            кэш признаков для сплита
 │   ├── build_item_stats.py          item-статистики только по train
 │   ├── train.py                     обучение эксперимента
+│   ├── launch.py                    запуск Python-скриптов напрямую, через srun или sbatch
 │   ├── predict.py                   сабмит на test (с проверкой)
 │   ├── validate_submission.py       проверка любого сабмита перед загрузкой
 │   ├── mlflow_sync.py               дослать в MLflow запуски, сделанные без сервера
@@ -101,6 +102,9 @@ uv run python tools/train.py configs/E-.../config.py --set data.train_files=3 mo
 #   ^ смоук: отдельная папка <id>__smoke, README не трогается
 uv run python tools/predict.py configs/E-.../config.py        # сабмит в work/submissions/
 ```
+
+На кластере те же инструменты запускаются через `tools/launch.py` в режимах `srun` и `sbatch`.
+Ресурсы задаются флагами Slurm, отдельно от конфигурации эксперимента. См. [инструкцию](slurm.md).
 
 ## Расширение
 
@@ -207,6 +211,6 @@ uv run python tools/mlflow_sync.py                      # дослать (смо
 
 ## Что сознательно не сделано
 
-- Кластер, `job.yaml`, runner-роль и sync-скрипты: кластера нет; появится — добавим в `tools/`.
+- Автоматическая доставка кода и данных на кластер и распределённое обучение не предусмотрены.
 - MLflow-сервер не развёрнут: клиентская часть готова (см. «MLflow»), проверена на локальном сервере.
 - Нейросеть (`src/avito_rank/nn/`, `training/nn.py`, ключ конфига `nn`) читает сырые шарды сама и не использует кэш признаков бустинга; `uv sync --extra nn`. Воркеры DataLoader — только `spawn` (fork после старта пула потоков polars виснет).
