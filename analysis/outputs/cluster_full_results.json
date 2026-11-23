@@ -1,0 +1,106 @@
+{
+  "experiment": "E-20261124-lgb-item-stats-full",
+  "hypothesis": "H-003",
+  "started": "2026-11-23T18:29:46",
+  "finished": "2026-11-23T19:20:54",
+  "git": {
+    "commit": "1835fc0939626f6b75fb562064146309e9ffc81a",
+    "branch": "main",
+    "dirty": false
+  },
+  "feature_version": "v1",
+  "train": {
+    "rows": 23954214,
+    "feeds": 758764,
+    "positives": 1324900
+  },
+  "best_step": 1400,
+  "val": {
+    "ndcg": 0.373613693084979,
+    "ndcg_at_10": 0.2478344061150579,
+    "ndcg_at_30": 0.3159328368116759
+  },
+  "slices": {
+    "feed_size": {
+      "5-20": {
+        "ndcg": 0.56979,
+        "recall30": 1.0,
+        "miss30": 0,
+        "feeds": 2693
+      },
+      "21-50": {
+        "ndcg": 0.41585,
+        "recall30": 0.96116,
+        "miss30": 169,
+        "feeds": 3286
+      },
+      "51-100": {
+        "ndcg": 0.33243,
+        "recall30": 0.69427,
+        "miss30": 1462,
+        "feeds": 3138
+      },
+      "101-300": {
+        "ndcg": 0.27225,
+        "recall30": 0.38318,
+        "miss30": 6346,
+        "feeds": 5306
+      }
+    },
+    "history": {
+      "0": {
+        "ndcg": 0.37442,
+        "recall30": 0.69434,
+        "miss30": 77,
+        "feeds": 194
+      },
+      "1-63": {
+        "ndcg": 0.39013,
+        "recall30": 0.73574,
+        "miss30": 697,
+        "feeds": 1760
+      },
+      "64-255": {
+        "ndcg": 0.37616,
+        "recall30": 0.69685,
+        "miss30": 4739,
+        "feeds": 8293
+      },
+      "256": {
+        "ndcg": 0.36157,
+        "recall30": 0.68356,
+        "miss30": 2464,
+        "feeds": 4176
+      }
+    },
+    "n_pos_bin": {
+      "1": {
+        "ndcg": 0.36822,
+        "recall30": 0.73869,
+        "miss30": 2807,
+        "feeds": 10742
+      },
+      "2": {
+        "ndcg": 0.37318,
+        "recall30": 0.62404,
+        "miss30": 1667,
+        "feeds": 2217
+      },
+      "3": {
+        "ndcg": 0.38846,
+        "recall30": 0.54316,
+        "miss30": 995,
+        "feeds": 726
+      },
+      "4+": {
+        "ndcg": 0.43885,
+        "recall30": 0.47464,
+        "miss30": 2508,
+        "feeds": 738
+      }
+    }
+  },
+  "train_time_sec": 3066,
+  "n_features": 127,
+  "source_run": "E-20261116-lgb-item-stats-40__smoke (cluster tesla-a101, data.train_files=0)"
+}
