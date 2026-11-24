@@ -35,7 +35,7 @@ class CatBoostRanker(RankingModel):
     def fit(self, X, y, groups, features, runner):
         cb = _catboost()
         self.features = list(features)
-        group_id = np.repeat(np.arange(len(groups), dtype=np.int64), groups)
+        group_id = np.repeat(np.arange(len(groups), dtype=np.int64), np.asarray(groups, dtype=np.int64))
         pool = cb.Pool(X, label=np.asarray(y, dtype=np.float32), group_id=group_id, feature_names=self.features)
         del group_id
         # Quantize in place before fit: the raw float copy (as large as X) is released early.

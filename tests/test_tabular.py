@@ -30,6 +30,16 @@ def test_pos_is_not_a_feature_by_default(cache):
     assert "item_id" not in load_table("train", cfg).features
 
 
+def test_groups_are_signed_for_numpy_repeat(cache):
+    import numpy as np
+
+    groups = load_table("train", {"feature_version": "t", "context": False}).groups
+    assert groups.dtype == np.int64
+    assert groups.tolist() == [3, 2]  # feeds 1 and 2, rows are sorted by feed
+    # the CatBoost path does exactly this; uint64 repeats raised TypeError on NumPy 2
+    assert np.repeat(np.arange(len(groups), dtype=np.int64), groups).tolist() == [0, 0, 0, 1, 1]
+
+
 def test_pos_feature_uses_real_pos_in_train_and_constant_elsewhere(cache):
     cfg = {"feature_version": "t", "context": False, "pos_feature": True, "pos_inference_value": 4}
     train, val = load_table("train", cfg), load_table("val", cfg)
