@@ -26,6 +26,21 @@ class ListMLE(nn.Module):
         return nll.sum(1).div((~padding).sum(1).clamp(min=1)).mean()
 
 
+@LOSSES.register("listmle_pos")
+class ListMLEPos(nn.Module):
+    """Plackett–Luce loss up to the last positive, averaged over positives per feed."""
+
+    def forward(self, scores, targets, padding):
+        positive = (targets > 0) & ~padding
+        # Randomise positive ties. Negative order never enters a likelihood term.
+        keys = positive.float() + torch.rand_like(scores, dtype=torch.float32)
+        order = keys.masked_fill(padding, -1.0).argsort(dim=1, descending=True)
+        logits = scores.float().gather(1, order).masked_fill(padding.gather(1, order), NEG_INF)
+        tail_lse = torch.logcumsumexp(logits.flip(1), dim=1).flip(1)
+        nll = (tail_lse - logits).masked_fill(~positive.gather(1, order), 0.0)
+        return (nll.sum(1) / positive.sum(1).clamp(min=1)).mean()
+
+
 @LOSSES.register("listwise_softmax")
 class ListwiseSoftmax(nn.Module):
     """Cross-entropy between softmax(scores) and the normalised target distribution (ListNet-style)."""

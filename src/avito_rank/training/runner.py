@@ -39,9 +39,10 @@ def git_state() -> dict:
 
 class Runner:
     def __init__(self, cfg: Config, out: Path, val_X: np.ndarray, val_y: np.ndarray, val_feed: np.ndarray, hooks,
-                 predict_wrap=None):
+                 predict_wrap=None, *, keep_last: bool = False):
         self.cfg, self.run_dir = cfg, out
         self.predict_wrap = predict_wrap  # e.g. averaging over inference positions (H-007)
+        self.keep_last = keep_last
         self.val_X, self.val_y, self.val_feed = val_X, val_y, val_feed
         self.hooks = sorted(hooks, key=lambda h: h.priority)
         self.best = {"metric": -np.inf, "step": 0, "metrics": {}}
@@ -55,7 +56,7 @@ class Runner:
     def evaluate(self, step: int, predict_fn) -> dict:
         pred = (self.predict_wrap(predict_fn) if self.predict_wrap else predict_fn)(self.val_X)
         metrics = ndcg_report(self.val_feed, pred, self.val_y)
-        if metrics[self.monitor] > self.best["metric"]:
+        if self.keep_last or metrics[self.monitor] > self.best["metric"]:
             self.best = {"metric": metrics[self.monitor], "step": step, "metrics": metrics}
             self.best_pred = pred
             self.evals_since_best = 0
