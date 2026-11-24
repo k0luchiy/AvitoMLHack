@@ -1,15 +1,15 @@
 ---
 id: E-20261124-blend-512-2
 hypothesis: H-018
-status: draft
+status: done
 owner: k0luchiy
 created: 2026-11-24
 baseline: E-20261124-lgb-covis-full
-decision: null
+decision: inconclusive
 public_ndcg: null
-val_ndcg: null
-delta: null
-delta_ci95: null
+val_ndcg: 0.37875
+delta: -0.00064
+delta_ci95: [-0.0019, 0.00066]
 ---
 
 # E-20261124-blend-512-2
@@ -30,9 +30,25 @@ H-018 — смесь непохожих моделей. Проверяем, да
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-25T00:06:15, commit `3922f2f` (dirty), артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261124-blend-512-2`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37875** |
+| val NDCG@10 | 0.25408 |
+| val NDCG@30 | 0.32286 |
+| участники смеси (веса) | `E-20261124-lgb-item-stats-full` (0.5), `E-20261124-lgb-covis-full` (0.5) |
+| Δ к `E-20261124-lgb-covis-full` (95% CI) | -0.00064 [-0.00190, +0.00066] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5758 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4201 (3286), recall@30 0.962, miss@30 167, 51-100: 0.3387 (3138), recall@30 0.706, miss@30 1424, 101-300: 0.2768 (5306), recall@30 0.402, miss@30 6175
+- history: 0: 0.3737 (194), recall@30 0.732, miss@30 69, 1-63: 0.3927 (1760), recall@30 0.744, miss@30 676, 64-255: 0.3819 (8293), recall@30 0.702, miss@30 4662, 256: 0.3669 (4176), recall@30 0.701, miss@30 2359
+- n_pos_bin: 1: 0.3747 (10742), recall@30 0.748, miss@30 2703, 2: 0.3745 (2217), recall@30 0.636, miss@30 1616, 3: 0.3860 (726), recall@30 0.549, miss@30 983, 4+: 0.4434 (738), recall@30 0.484, miss@30 2464
 <!-- results:end -->
 
 ## Выводы и решение
 
-_Заполняется после запуска._
+**0.37875**, Δ **−0.00064** [−0.00190, +0.00066] к covis-full. Смесь item-stats и covis хуже одиночной covis: сигналы на полных данных слишком похожи. Направление «просто смешать две модели» закрыто.
+
+**Решение:** `inconclusive`.
