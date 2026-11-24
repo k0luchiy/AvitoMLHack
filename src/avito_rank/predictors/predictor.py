@@ -3,16 +3,41 @@ from pathlib import Path
 
 import polars as pl
 
+from ..core.paths import run_dir
 from ..features.tabular import load_table, pos_averaged
+from ..models.ensemble import FoldEnsemble
 from ..models.lgbm import load_model
 
+_UNSPECIFIED = object()
 
-def predict_split(model_dir: Path, split: str, data_cfg: dict) -> pl.DataFrame:
+
+def _base_scores(keys: pl.DataFrame, split: str, init_from: str) -> pl.Series:
+    path = run_dir(init_from) / f"{split}_pred.parquet"
+    if not path.is_file():
+        tool = "predict" if split == "test" else "train"
+        raise FileNotFoundError(f"{path}: run tools/{tool}.py for {init_from} first")
+    base = pl.read_parquet(path, columns=["feed_id", "item_id", "score"]).with_columns(pl.col("score").cast(pl.Float64))
+    if base.height != keys.height:
+        raise ValueError(f"{path}: expected {keys.height} base scores, got {base.height}")
+    scores = keys.join(base, on=["feed_id", "item_id"], how="left", validate="1:1", maintain_order="left")["score"]
+    if not scores.is_finite().fill_null(False).all():
+        raise ValueError(f"{path}: missing or non-finite base scores for {split} candidates")
+    return scores
+
+
+def predict_split(model_dir: Path, split: str, data_cfg: dict, *, expected_init_from=_UNSPECIFIED) -> pl.DataFrame:
     model = load_model(model_dir)
+    init_from = (model.init_from or None) if isinstance(model, FoldEnsemble) else None
+    if expected_init_from is not _UNSPECIFIED and (expected_init_from or None) != init_from:
+        raise ValueError(f"{model_dir}: expected cv.init_from={expected_init_from!r}, found {init_from!r}; "
+                         "check the model and its run config.json")
     table = load_table(split, data_cfg)
     missing = set(model.features) - set(table.frame.columns)
     if missing:
         raise ValueError(f"Features missing in {split}: {sorted(missing)[:10]}")
     X = table.frame.select(pl.col(model.features).cast(pl.Float32)).to_numpy()
     predict = pos_averaged(model.predict, model.features, data_cfg)
-    return table.keys.with_columns(pl.Series("score", predict(X)))
+    keys = table.keys
+    base = _base_scores(keys, split, init_from) if init_from else None
+    score = pl.Series("score", predict(X))
+    return keys.with_columns(score + base if base is not None else score)

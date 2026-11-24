@@ -4,6 +4,8 @@
 
 Blend experiments (config key `blend`) combine the members' test_pred.parquet: run
 tools/predict.py for every member first.
+CV second-stage experiments (`cv.init_from`) also need the base experiment's
+test_pred.parquet before they can score test.
     -> $AVITO_WORK_DIR/submissions/<experiment id>.parquet
        $AVITO_WORK_DIR/runs/<experiment id>/test_pred.parquet  (raw scores, for data.stack_from)
 
@@ -37,7 +39,8 @@ def main():
         from avito_rank.training.nn import predict_nn
         scores = predict_nn(run_dir(cfg.experiment.id) / "model", args.split, cfg.nn.get("device", "cuda"))
     else:
-        scores = predict_split(run_dir(cfg.experiment.id) / "model", args.split, cfg.data)
+        scores = predict_split(run_dir(cfg.experiment.id) / "model", args.split, cfg.data,
+                               expected_init_from=(cfg.get("cv") or {}).get("init_from"))
     if args.split == "val":
         out = args.output or run_dir(cfg.experiment.id) / "val_pred_reloaded.parquet"
         scores.write_parquet(out)

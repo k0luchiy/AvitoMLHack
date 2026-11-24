@@ -13,7 +13,8 @@ still being evaluated on feeds it has not seen:
     step is chosen for all folds -- the same single-scalar selection on val as in a
     regular run, so OOF NDCG is comparable with other experiments (and the paired
     bootstrap against the baseline works unchanged);
-  * test is scored by the mean of the fold models at that step (models/ensemble.py).
+  * test is scored by the mean of the fold models at that step, plus the base score
+    for second-stage runs (models/ensemble.py, predictors/predictor.py).
 
     cv = dict(folds=5, seed=0, with_train=False, init_from=None)
 
@@ -69,12 +70,13 @@ class _FoldRecorder:
 class FoldModels:
     """Fold models of a finished CV run; saved as one ensemble (models/ensemble.py)."""
 
-    def __init__(self, models: list, features: list[str]):
+    def __init__(self, models: list, features: list[str], init_from: str | None = None):
         self.models, self.features = models, features
+        self.init_from = init_from
 
     def save(self, folder):
         from ..models.ensemble import FoldEnsemble
-        FoldEnsemble(self.models, self.features).save(folder)
+        FoldEnsemble(self.models, self.features, init_from=self.init_from).save(folder)
 
     def feature_importance(self) -> dict[str, float]:
         total: dict[str, float] = {}
@@ -158,7 +160,7 @@ def train_cv(cfg: Config) -> dict:
     train_info = {"rows": len(y), "feeds": len(np.unique(feed)), "positives": int(y.sum()), "folds": folds,
                   "train_rows_added": 0 if extra is None else len(extra[1])}
     del extra
-    fold_models = FoldModels(models, features)
+    fold_models = FoldModels(models, features, init_from=init_from)
     finish(cfg, out, runner, val.frame, train_info, len(features), fit_seconds, fold_models.save,
            fold_models.feature_importance())
     logger.remove(sink)

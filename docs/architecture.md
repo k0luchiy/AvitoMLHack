@@ -153,6 +153,12 @@ uv run python tools/predict.py configs/E-.../config.py        # сабмит в 
 добавляет скоры прошлых экспериментов признаками `stack__<id>` (val — `val_pred.parquet`, test —
 `test_pred.parquet` из `tools/predict.py`); для train таких скоров нет, поэтому только с `with_train=False`.
 
+При `cv.init_from=<E-id>` модели фолдов предсказывают поправку к базовому скору. Перед инференсом на
+test запусти `tools/predict.py` для базового эксперимента: вторая ступень прибавит его `test_pred.parquet`
+к средней поправке по ключам `(feed_id, item_id)`. На val `tools/predict.py` использует базовый
+`val_pred.parquet`, но предсказывает всеми фолдами: для оценки бери `val_pred.parquet` самого
+CV-запуска, записанный при обучении (OOF), а не результат повторного инференса.
+
 **In-context модель Kumo Relational (H-039).** `model = dict(type="kumo_icl", ...)` вместе с `cv = dict(folds=5)`:
 модель не обучается, «fit» фолда запоминает `draws` наборов контекста из лент остальных фолдов val (целые ленты,
 все позитивы + до `neg_per_feed` негативов, до `context_rows` строк), скор — средний логит по наборам. На test

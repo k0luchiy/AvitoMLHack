@@ -74,7 +74,8 @@ uv run python tools/build_features.py --split train --max-files 40 --workers 8
    `uv run python tools/hypotheses.py` — статус гипотезы пересчитается.
 6. Нужен сабмит — `uv run python tools/predict.py configs/E-.../config.py` (файл проверяется автоматически).
    Если загрузили на платформу — впишите `public_ndcg` во frontmatter.
-7. `git rebase origin/main`, `uv run pytest`, PR по шаблону. После approve — squash merge, ветку удалить.
+7. `git rebase origin/main`, `uv run pytest`, PR по шаблону. Соблюдайте требования защиты ветки на GitHub;
+   merge — squash, после него удалите ветку.
 
 Изменения общего кода (`src/`, `tools/`, `configs/_base_/`, зависимости) — отдельным `feat/`/`chore/` PR.
 
