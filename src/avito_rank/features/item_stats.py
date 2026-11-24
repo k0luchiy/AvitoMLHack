@@ -79,9 +79,13 @@ def build_item_stats(until: str) -> Path:
     return out
 
 
-def item_stats_table(kind: str, until: str | None = None) -> pl.DataFrame:
+def item_stats_path(kind: str, until: str | None = None) -> Path:
     name = "full.parquet" if kind == "full" else f"until_{until}.parquet"
     path = work_dir() / "item_stats" / name
     if not path.exists():
         raise FileNotFoundError(f"{path}: run tools/build_item_stats.py first")
-    return pl.read_parquet(path)
+    return path
+
+
+def item_stats_table(kind: str, until: str | None = None) -> pl.DataFrame:
+    return pl.read_parquet(item_stats_path(kind, until))

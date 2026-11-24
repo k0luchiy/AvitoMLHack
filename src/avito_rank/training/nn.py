@@ -2,9 +2,8 @@
 
 Streaming over raw train shards: DataLoader workers each read a shard (models/nn data), drop feeds
 without positives, shuffle feeds and yield padded batches. Every `eval_every` optimiser steps the
-full val is scored and passed to `Runner.evaluate` -- the same official NDCG and best-step
-selection as the boosting runs; the best weights are kept and saved. Results, slices, bootstrap
-against the baseline and the README block come from `runner.finish`.
+full val is scored by `Runner.evaluate`. The decoder selects the best step, and Mono saves the
+last EMA. Results, slices, bootstrap against the baseline and the README block come from `runner.finish`.
 
     nn = dict(width=128, layers=2, heads=4, dropout=0.1, candidate_attention=True, loss="listwise_softmax",
               lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
@@ -20,22 +19,33 @@ import polars as pl
 import torch
 from loguru import logger
 from torch.nn import functional as F
+from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
 from .. import losses as _losses  # noqa: F401  (registers losses)
 from ..core.config import Config
 from ..core.registry import HOOKS, LOSSES
 from ..loaders.reader import impression_files
-from ..nn.data import CANDIDATE, HISTORY, FeedBlock, collate, read_feeds
+from ..nn.data import (CANDIDATE, COLLAB_COLUMNS, HISTORY, FeedBlock, collate, feed_batches,
+                       read_feeds, validate_tabular_config)
 from ..nn.model import NNRanker
+from ..nn.mono_transformer import MonoTransformerRanker
 from .runner import Runner, finish, prepare_run
 
-DEFAULTS = dict(width=128, layers=2, heads=4, dropout=0.1, candidate_attention=True, loss="listwise_softmax",
+DEFAULTS = dict(arch="decoder", width=128, layers=2, heads=4, dropout=0.1, candidate_attention=True,
+                loss="listwise_softmax",
                 multitask=False, prob_weight=0.1,
                 lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
                 eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, device="cuda", amp=True,
-                grad_clip=1.0)
+                grad_clip=1.0, train_cap_t1=None, use_neuromorphic=True, stm_slots=8, top_k_events=8,
+                soft_reset=True, history_sees_candidates=False, history_attention=True, use_tabular=False,
+                tabular_columns=None, attention_budget=None, numeric="ple16", ema=0.9995, betas=(0.9, 0.98))
 MODEL_KEYS = ("width", "layers", "heads", "dropout", "candidate_attention", "multitask")
+MONO_KEYS = ("width", "layers", "heads", "dropout", "use_neuromorphic", "stm_slots", "top_k_events",
+             "soft_reset", "history_sees_candidates", "history_attention", "candidate_attention")
+MONO_DEFAULTS = dict(width=192, layers=4, heads=8, lr=5e-4, weight_decay=0.05, warmup=3000,
+                     attention_budget=1_000_000)
+MONO_TABULAR_COLUMNS = (*COLLAB_COLUMNS, "cf_sum_dm", "cf_sum_rk", "cf_max_dm", "cf_max_rk")
 N_INPUTS = len(CANDIDATE) - 1 + 1 + len(HISTORY)  # candidate fields without item_id, user embedding, history
 
 
@@ -43,7 +53,24 @@ def nn_config(cfg: Config) -> dict:
     unknown = set(cfg.nn) - set(DEFAULTS)
     if unknown:
         raise ValueError(f"nn: unknown keys {sorted(unknown)}")
-    return {**DEFAULTS, **dict(cfg.nn)}
+    params = {**DEFAULTS, **dict(cfg.nn)}
+    if params["arch"] == "mono_neuromorphic":
+        params = DEFAULTS | MONO_DEFAULTS | cfg.nn
+        if params["neg_per_feed"] or params["multitask"]:
+            raise ValueError("mono_neuromorphic requires full feeds and a single scoring head")
+        if params["numeric"] not in ("ple16", "raw"):
+            raise ValueError("nn.numeric must be 'ple16' or 'raw'")
+        if not 0 <= params["ema"] < 1:
+            raise ValueError("nn.ema must be in [0, 1)")
+    elif params["arch"] != "decoder":
+        raise ValueError(f"nn: unknown architecture {params['arch']!r}")
+    if params["use_tabular"] and params["arch"] == "decoder":
+        raise ValueError("nn.use_tabular requires mono_neuromorphic")
+    if any(params[key] < 1 for key in ("max_steps", "eval_every", "batch_feeds", "eval_batch_feeds")):
+        raise ValueError("nn max_steps, eval_every, batch_feeds and eval_batch_feeds must be positive")
+    if any(params[key] < 0 for key in ("train_files", "workers")):
+        raise ValueError("nn train_files and workers must be nonnegative")
+    return params
 
 
 def to_device(batch: dict, device) -> dict:
@@ -53,8 +80,12 @@ def to_device(batch: dict, device) -> dict:
 class TrainFeeds(IterableDataset):
     """Endless stream of train batches; shards are split between workers, reshuffled every pass."""
 
-    def __init__(self, paths: list[Path], batch_feeds: int, neg_per_feed: int, seed: int):
+    def __init__(self, paths: list[Path], batch_feeds: int, neg_per_feed: int, seed: int, *,
+                 train_cap_t1=None, data_cfg=None, tabular_columns=None, attention_budget=None,
+                 full_batches_only=True):
         self.paths, self.batch_feeds, self.neg_per_feed, self.seed = paths, batch_feeds, neg_per_feed, seed
+        self.train_cap_t1, self.data_cfg, self.tabular_columns = train_cap_t1, data_cfg, tabular_columns
+        self.attention_budget, self.full_batches_only = attention_budget, full_batches_only
 
     def __iter__(self):
         info = get_worker_info()
@@ -62,22 +93,46 @@ class TrainFeeds(IterableDataset):
         rng = np.random.default_rng(self.seed + 1000 * worker)
         mine = self.paths[worker::workers]
         while True:
+            emitted = False
             for path in rng.permutation(mine):
-                block = read_feeds([Path(path)], "train")
+                block = read_feeds([Path(path)], "train", train_cap_t1=self.train_cap_t1,
+                                   data_cfg=self.data_cfg, tabular_columns=self.tabular_columns)
+                if not len(block):
+                    continue
                 positives = np.add.reduceat(block.target.astype(np.int64), block.c_off[:-1])
                 feeds = rng.permutation(np.flatnonzero(positives > 0))
-                for start in range(0, len(feeds) - self.batch_feeds + 1, self.batch_feeds):
-                    yield collate(block, feeds[start:start + self.batch_feeds], self.neg_per_feed, rng)
+                stop = len(feeds) - self.batch_feeds + 1 if self.full_batches_only else len(feeds)
+                for start in range(0, stop, self.batch_feeds):
+                    group = feeds[start:start + self.batch_feeds]
+                    emitted = True
+                    if self.full_batches_only:
+                        yield collate(block, group, self.neg_per_feed, rng)
+                    else:
+                        if self.attention_budget is not None:
+                            group = group_by_lengths(block, group)
+                        yield [collate(block, batch) for batch in
+                               feed_batches(block, group, self.batch_feeds, self.attention_budget)]
+            if not emitted:
+                raise ValueError(f"train worker {worker}: no usable batches in {len(mine)} shards")
+
+
+def group_by_lengths(block: FeedBlock, feeds: np.ndarray) -> np.ndarray:
+    """Group feeds into history length bands and then by candidate count."""
+    candidates = block.c_off[feeds + 1] - block.c_off[feeds]
+    history = block.h_off[feeds + 1] - block.h_off[feeds]
+    return feeds[np.lexsort((candidates, history // 32))]
 
 
 @torch.inference_mode()
-def score_block(model: NNRanker, block: FeedBlock, batch_feeds: int, device, amp: bool) -> np.ndarray:
+def score_block(model, block: FeedBlock, batch_feeds: int, device, amp: bool,
+                attention_budget=None) -> np.ndarray:
     """Scores of every candidate row of the block (in block row order)."""
     model.eval()
     scores = np.zeros(len(block.item_id), np.float32)
-    order = np.argsort(block.sizes, kind="stable")  # similar sizes together: less padding
-    for start in range(0, len(order), batch_feeds):
-        batch = collate(block, order[start:start + batch_feeds])
+    order = (group_by_lengths(block, np.arange(len(block))) if attention_budget is not None
+             else np.argsort(block.sizes, kind="stable"))
+    for feeds in feed_batches(block, order, batch_feeds, attention_budget):
+        batch = collate(block, feeds)
         with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp):
             out = model(to_device(batch, device)).float().cpu().numpy()
         rows = batch["rows"]
@@ -112,37 +167,102 @@ def block_frame(block: FeedBlock) -> pl.DataFrame:
     return frame
 
 
-def build_model(params: dict) -> NNRanker:
-    return NNRanker(**{k: params[k] for k in MODEL_KEYS})
+def build_model(params: dict):
+    arch = params.get("arch", "decoder")
+    kwargs = {k: v for k, v in params.items() if k != "arch"}
+    if arch == "mono_neuromorphic":
+        return MonoTransformerRanker(**kwargs)
+    if arch == "decoder":
+        return NNRanker(**{k: kwargs[k] for k in MODEL_KEYS if k in kwargs})
+    raise ValueError(f"Unknown checkpoint architecture: {arch!r}")
+
+
+def fit_numeric_bins(files, data_cfg, train_cap_t1, seed):
+    """Estimate boundaries from a reproducible sample of eligible train feeds."""
+    rng = np.random.default_rng(seed)
+    sampled = []
+    shards = 0
+    with torch.no_grad():
+        for i in rng.permutation(len(files)):
+            block = read_feeds([files[i]], "train", train_cap_t1=train_cap_t1, data_cfg=data_cfg)
+            if not len(block):
+                continue
+            feeds = rng.choice(len(block), min(128, len(block)), replace=False)
+            for start in range(0, len(feeds), 16):
+                batch = to_device(collate(block, feeds[start:start + 16]), "cpu")
+                vals = MonoTransformerRanker.numeric_values(batch)
+                sampled.append(vals[~batch["c_pad"]].numpy())
+            shards += 1
+            if shards == 8:
+                break
+    if not sampled:
+        raise ValueError("No train feeds available to fit nn numeric boundaries")
+    values = np.concatenate(sampled)
+    fractions = np.linspace(0, 1, 17)
+    return [np.unique(np.quantile(col[np.isfinite(col)], fractions)).tolist()
+            if np.isfinite(col).any() else [] for col in values.T]
+
+
+def optimizer_for(model, params, mono):
+    if not mono:
+        return torch.optim.AdamW(model.parameters(), lr=params["lr"], weight_decay=params["weight_decay"])
+    embeddings = {id(module.weight) for module in model.modules() if isinstance(module, torch.nn.Embedding)}
+    decay, no_decay = [], []
+    for param in model.parameters():
+        group = no_decay if param.ndim < 2 or id(param) in embeddings else decay
+        group.append(param)
+    return torch.optim.AdamW([{"params": decay}, {"params": no_decay, "weight_decay": 0}],
+                             lr=params["lr"], weight_decay=params["weight_decay"], betas=tuple(params["betas"]))
 
 
 def train_nn(cfg: Config) -> dict:
     params = nn_config(cfg)
+    mono = params["arch"] == "mono_neuromorphic"
+    train_cap_t1 = params["train_cap_t1"]
+    tabular_columns = ((params["tabular_columns"] or MONO_TABULAR_COLUMNS) if params["use_tabular"] else None)
+    data_cfg = cfg.data.to_dict() if mono else None
+    if tabular_columns:
+        validate_tabular_config(data_cfg, tabular_columns)
+    files = impression_files("train")
+    if params["train_files"]:
+        files = files[: params["train_files"]]
+    if not files:
+        raise ValueError("No train shards available")
     out, sink, seed = prepare_run(cfg)
     torch.manual_seed(seed)
     device = torch.device(params["device"] if torch.cuda.is_available() or params["device"] == "cpu" else "cpu")
     amp = bool(params["amp"]) and device.type == "cuda"
+    eval_amp = amp and not mono
 
     started = time.time()
-    val = read_feeds(impression_files("val"), "val")
-    val_frame = block_frame(val)
-    logger.info(f"val: {len(val)} feeds, {len(val_frame)} candidates, embedding table {val.table.shape}, "
+    val_paths = impression_files("val")
+    val_blocks = [read_feeds(paths, "val", data_cfg=data_cfg, tabular_columns=tabular_columns)
+                  for paths in ([[path] for path in val_paths] if mono else [val_paths])]
+    val_frame = pl.concat([block_frame(block) for block in val_blocks])
+    logger.info(f"val: {sum(map(len, val_blocks))} feeds, {len(val_frame)} candidates, "
                 f"{time.time() - started:.0f}s")
-    runner = Runner(cfg, out, None, val.target.astype(np.int8), val_frame["feed_id"].to_numpy(),
-                    [HOOKS.build(h) for h in cfg.hooks])
+    runner = Runner(cfg, out, None, val_frame["target"].to_numpy(), val_frame["feed_id"].to_numpy(),
+                    [HOOKS.build(h) for h in cfg.hooks], keep_last=mono)
 
-    files = impression_files("train")
-    if params["train_files"]:
-        files = files[: params["train_files"]]
-    stream = TrainFeeds(files, params["batch_feeds"], params["neg_per_feed"], seed)
-    loader = DataLoader(stream, batch_size=None, num_workers=params["workers"], pin_memory=device.type == "cuda",
-                        prefetch_factor=4 if params["workers"] else None, persistent_workers=bool(params["workers"]),
+    budget = params["attention_budget"]
+    stream = TrainFeeds(files, params["batch_feeds"], params["neg_per_feed"], seed, train_cap_t1=train_cap_t1,
+                        data_cfg=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
+                        full_batches_only=not mono)
+    workers = min(params["workers"], len(files))
+    loader = DataLoader(stream, batch_size=None, num_workers=workers, pin_memory=device.type == "cuda",
+                        prefetch_factor=(1 if mono else 4) if workers else None, persistent_workers=bool(workers),
                         # fork after polars started its thread pool deadlocks the workers
-                        multiprocessing_context="spawn" if params["workers"] else None)
+                        multiprocessing_context="spawn" if workers else None)
 
-    model = build_model(params).to(device)
+    model_params = {k: params[k] for k in (MONO_KEYS if mono else MODEL_KEYS)}
+    if mono:
+        model_params.update(arch=params["arch"], tabular_features=len(tabular_columns or []))
+        if params["numeric"] == "ple16":
+            model_params["numeric_bins"] = fit_numeric_bins(files, data_cfg, train_cap_t1, seed)
+    model = build_model(model_params).to(device)
+    ema = AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(params["ema"])) if mono else None
     loss_fn = LOSSES.build({"type": params["loss"]})
-    optimizer = torch.optim.AdamW(model.parameters(), lr=params["lr"], weight_decay=params["weight_decay"])
+    optimizer = optimizer_for(model, params, mono)
     total = params["max_steps"]
     warmup = max(1, params["warmup"])
 
@@ -161,37 +281,53 @@ def train_nn(cfg: Config) -> dict:
     best_state, feeds_seen, rows_seen, running = None, 0, 0, []
     fit_started = time.time()
     model.train()
-    for step, batch in enumerate(loader, start=1):
-        batch = to_device(batch, device)
-        with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp):
-            if params["multitask"]:
-                scores, probability_logits = model(batch, return_prob=True)
-            else:
-                scores = model(batch)
-        loss = loss_fn(scores.float(), batch["target"], batch["c_pad"])
-        if params["multitask"]:
-            keep = ~batch["c_pad"]
-            bce = F.binary_cross_entropy_with_logits(
-                probability_logits[keep].float(), batch["target"][keep].float()
-            )
-            loss = loss + params["prob_weight"] * bce
+    for step, loaded in enumerate(loader, start=1):
+        microbatches = loaded if mono else [loaded]
+        feed_counts = [len(batch["c_pad"]) for batch in microbatches]
+        row_counts = [int((~batch["c_pad"]).sum()) for batch in microbatches]
+        # Match the unsplit objective for both feed- and row-averaged losses.
+        counts = row_counts if params["loss"] == "bce" else feed_counts
+        total_count = sum(counts)
         optimizer.zero_grad(set_to_none=True)
-        loss.backward()
+        step_loss = torch.zeros((), device=device)
+        for batch, count in zip(microbatches, counts):
+            batch = to_device(batch, device)
+            with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp):
+                if params["multitask"]:
+                    scores, probability_logits = model(batch, return_prob=True)
+                else:
+                    scores = model(batch)
+            keep = ~batch["c_pad"]
+            loss = loss_fn(scores.float(), batch["target"], batch["c_pad"])
+            if params["multitask"]:
+                bce = F.binary_cross_entropy_with_logits(
+                    probability_logits[keep].float(), batch["target"][keep].float()
+                )
+                loss = loss + params["prob_weight"] * bce
+            loss = loss * (count / total_count)
+            loss.backward()
+            step_loss += loss.detach()
         torch.nn.utils.clip_grad_norm_(model.parameters(), params["grad_clip"])
         optimizer.step()
+        if ema is not None:
+            ema.update_parameters(model)
         scheduler.step()
-        feeds_seen += batch["c_pad"].shape[0]
-        rows_seen += int((~batch["c_pad"]).sum())
-        running.append(loss.item())
+        feeds_seen += sum(feed_counts)
+        rows_seen += sum(row_counts)
+        running.append(step_loss.item())
 
         if step % params["eval_every"] == 0 or step == total:
             logger.info(f"step {step}: train loss {np.mean(running):.4f}, lr {scheduler.get_last_lr()[0]:.2e}, "
                         f"{feeds_seen} feeds, {time.time() - fit_started:.0f}s")
             running = []
             previous = runner.best["step"]
-            runner.evaluate(step, lambda _: score_block(model, val, params["eval_batch_feeds"], device, amp))
+            evaluated = ema.module if ema is not None else model
+            runner.evaluate(step, lambda _: np.concatenate([
+                score_block(evaluated, block, params["eval_batch_feeds"], device, eval_amp, budget)
+                for block in val_blocks
+            ]))
             if runner.best["step"] != previous:
-                best_state = copy.deepcopy({k: v.detach().cpu() for k, v in model.state_dict().items()})
+                best_state = copy.deepcopy({k: v.detach().cpu() for k, v in evaluated.state_dict().items()})
             model.train()
             if runner.should_stop:
                 break
@@ -201,34 +337,41 @@ def train_nn(cfg: Config) -> dict:
     if params["multitask"]:
         if best_state is not None:
             model.load_state_dict(best_state)
-        probability = probability_block(model, val, params["eval_batch_feeds"], device, amp)
-        block_frame(val).select("feed_id", "item_id").with_columns(
+        probability = probability_block(model, val_blocks[0], params["eval_batch_feeds"], device, eval_amp)
+        val_frame.select("feed_id", "item_id").with_columns(
             pl.Series("probability", probability)
         ).write_parquet(out / "prob_pred.parquet")
 
     def save(folder: Path):
         folder.mkdir(parents=True, exist_ok=True)
         torch.save(best_state, folder / "model.pt")
-        meta = {"type": "nn_ranker", "params": {k: params[k] for k in MODEL_KEYS}, "best_step": runner.best["step"]}
+        meta = {"type": "nn_ranker", "params": model_params, "best_step": runner.best["step"]}
+        if mono:
+            meta.update(data=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
+                        eval_batch_feeds=params["eval_batch_feeds"])
         (folder / "model.json").write_text(json.dumps(meta, indent=1))
 
     # feeds/rows: what the model has seen (with repeats over passes); n_features: raw input fields
     train_info = {"feeds": feeds_seen, "rows": rows_seen, "shards": len(files), "parameters": n_params}
-    finish(cfg, out, runner, val_frame, train_info, N_INPUTS, time.time() - fit_started, save, None)
+    finish(cfg, out, runner, val_frame, train_info, N_INPUTS + len(tabular_columns or []),
+           time.time() - fit_started, save, None)
     logger.remove(sink)
     return runner.results
 
 
-def predict_nn(model_dir: Path, split: str, device: str = "cuda", batch_feeds: int = 128) -> pl.DataFrame:
+def predict_nn(model_dir: Path, split: str, device: str = "cuda", batch_feeds: int | None = None) -> pl.DataFrame:
     """feed_id, item_id, score for every candidate of the split (shard by shard)."""
     meta = json.loads((model_dir / "model.json").read_text())
-    model = NNRanker(**meta["params"])
+    model = build_model(meta["params"])
     model.load_state_dict(torch.load(model_dir / "model.pt", map_location="cpu", weights_only=True))
     dev = torch.device(device if torch.cuda.is_available() else "cpu")
+    amp = dev.type == "cuda" and meta["params"].get("arch", "decoder") == "decoder"
+    if batch_feeds is None:
+        batch_feeds = meta.get("eval_batch_feeds", 128)
     model.to(dev)
     parts = []
     for path in impression_files(split):
-        block = read_feeds([path], split)
-        scores = score_block(model, block, batch_feeds, dev, dev.type == "cuda")
+        block = read_feeds([path], split, data_cfg=meta.get("data"), tabular_columns=meta.get("tabular_columns"))
+        scores = score_block(model, block, batch_feeds, dev, amp, meta.get("attention_budget"))
         parts.append(block_frame(block).select("feed_id", "item_id").with_columns(pl.Series("score", scores)))
     return pl.concat(parts)

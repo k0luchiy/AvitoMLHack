@@ -66,7 +66,12 @@ def _flatten(prefix: str, value, out: dict) -> None:
 
 
 def params_for(cfg: dict) -> dict:
-    model = cfg["model"]
+    neural = cfg.get("nn")
+    model = cfg["model"] if neural is None else {
+        "type": neural.get("arch", "decoder"),
+        "params": {"learning_rate": neural.get("lr"), "depth": neural.get("layers")},
+        "epochs": neural.get("max_steps"),
+    }
     params = model.get("params", {})
     out = {
         # names required by docs/mlflow.md (mapped from the model's own parameter names)
@@ -77,7 +82,10 @@ def params_for(cfg: dict) -> dict:
         "seed": cfg["experiment"].get("seed", 0),
         "feature_set": cfg["data"]["feature_version"],
     }
-    _flatten("model", {k: v for k, v in model.items() if k != "type"}, out)
+    if neural is None:
+        _flatten("model", {k: v for k, v in model.items() if k != "type"}, out)
+    else:
+        _flatten("nn", neural, out)
     _flatten("data", cfg["data"], out)
     return {k: ("" if v is None else v) for k, v in out.items()}
 

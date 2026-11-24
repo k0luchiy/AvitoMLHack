@@ -1,25 +1,39 @@
-"""Feeds as tensors for the neural ranker (H-006), read straight from the raw competition shards.
+"""Load full feeds and optional candidate features for neural ranking.
 
-One feed = candidates (f1..f5, category, item embedding) + user embedding + history events
-(item embedding, category, event type, event source, recency index 0 = newest). Nothing else:
-no IDs, no `pos`, no statistics.
-
-Embeddings are split-local int8 memmaps. A shard's indices (candidates and history) are gathered
-once, sorted and de-duplicated (fast sequential-ish reads), into a compact per-shard table; feeds
-then point into it. Index -1 (no vector) maps to the zero row 0 of that table.
+Embeddings use split-local memmaps and -1 maps to the zero row. Optional cached
+features are joined to raw candidates by key, preserving candidate order and
+enforcing train-only holdout windows for collaborative inputs.
 """
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 from ..loaders.embeddings import load_embeddings
+from ..core.paths import feature_dir
+from ..features.covis import covis_train_from
+from ..features.item_stats import item_stats_path
+from ..features.tabular import _date_filter
 
 FLOATS = ["f1", "f2", "f3", "f4", "f5"]
 CANDIDATE = ["item_id", "category_id", *FLOATS, "item_id__embedding_idx"]
 HISTORY = ["history__category_id", "history__event_type", "history__event_source", "history__item_id__embedding_idx"]
 MAX_HISTORY = 256
+COLLAB_COLUMNS = ("it_n", "it_pos", "it_ctr", "it_pos_mean", "it_top10",
+                  "cf_sum", "cf_rec", "cf_max", "cf_nh", "cf_own")
+# Explicitly restrict model inputs to known train-safe derived features.
+V1_COLUMNS = frozenset((
+    "dot", "cos", "item_norm", "user_norm", "emb_missing", "cc_mean", "cc_max",
+    "cos_feed_centroid", "hist_len", "h_max", "h_max8", "h_wmean", "h_top5",
+    "h_centroid", "h_centroid16", "h_mean", "h_max32", "h_argmax_pos", "h_argmax_type",
+    "h_argmax_src", "cat_cnt", "cat_frac", "cat_cnt16", "cat_wcnt", "cat_first",
+    "h_max_samecat", *(f"cat_cnt_t{i}" for i in range(1, 11)),
+    *(f"h_cnt_t{i}" for i in range(1, 11)), *(f"h_max_t{i}" for i in range(1, 11)),
+    *(f"h_max_s{i}" for i in range(6)), "h_n06", "h_n08", "h_n09",
+))
+SAFE_TABULAR_COLUMNS = V1_COLUMNS | frozenset(COLLAB_COLUMNS) | frozenset(FLOATS)
 
 
 @dataclass
@@ -40,6 +54,7 @@ class FeedBlock:
     h_source: np.ndarray      # [H] int16
     h_emb: np.ndarray         # [H] int32 row in `table`
     table: np.ndarray         # [U + 1, 128] int8, row 0 = zeros
+    tabular: np.ndarray | None = None  # [C, T], ordered by configured feature names
 
     def __len__(self) -> int:
         return len(self.feed_id)
@@ -61,10 +76,135 @@ def _flat(feeds: pl.DataFrame, col: str, lengths: np.ndarray, dtype) -> np.ndarr
     return values.to_numpy().astype(dtype)
 
 
-def read_feeds(paths: list[Path], split: str) -> FeedBlock:
+def validate_tabular_config(data_cfg: dict, tabular_columns: list[str], split: str = "train") -> None:
+    """Validate model inputs and the train-only temporal holdout before loading any shard."""
+    columns = list(tabular_columns)
+    if len(columns) != len(set(columns)):
+        raise ValueError("duplicate tabular columns")
+    for column in columns:
+        base = column.removesuffix("_dm").removesuffix("_rk")
+        if base not in SAFE_TABULAR_COLUMNS:
+            raise ValueError(f"unsupported tabular feature: {column}")
+    if any(c.removesuffix("_dm").removesuffix("_rk").startswith("it_") for c in columns):
+        if not data_cfg.get("item_stats") or not data_cfg.get("item_stats_until"):
+            raise ValueError("item statistics require data.item_stats and data.item_stats_until")
+        until = data_cfg["item_stats_until"]
+        if split == "train" and (not data_cfg.get("train_from") or data_cfg["train_from"] < until):
+            raise ValueError(f"item stats until {until} require train_from >= {until}")
+    versions = data_cfg.get("extra_feature_versions") or []
+    covis_cutoffs = {version: covis_train_from(version) for version in versions}
+    if any(c.removesuffix("_dm").removesuffix("_rk").startswith("cf_") for c in columns):
+        if not any(covis_cutoffs.values()):
+            raise ValueError("co-visitation features require a train cache manifest with train_from")
+    if split == "train":
+        for version, first in covis_cutoffs.items():
+            if first and (not data_cfg.get("train_from") or data_cfg["train_from"] < first):
+                raise ValueError(f"{version} requires train_from >= {first}")
+
+
+@lru_cache(maxsize=1)
+def _read_item_stats(path: Path, columns: tuple[str, ...], fingerprint: tuple[int, int, int]) -> pl.DataFrame:
+    """Keep one projection per worker; a replaced parquet invalidates the cached projection."""
+    stats = pl.read_parquet(path, columns=["item_id", *columns])
+    if stats["item_id"].is_duplicated().any():
+        raise ValueError("duplicate item statistics keys")
+    return stats
+
+
+def _hybrid_features(paths: list[Path], feeds: pl.DataFrame, split: str,
+                     data_cfg: dict, columns: list[str]) -> np.ndarray:
+    validate_tabular_config(data_cfg, columns, split)
+    keys = feeds.select("feed_id", "item_id").explode("item_id")
+    if keys.select(pl.struct("feed_id", "item_id").is_duplicated().any()).item():
+        raise ValueError("raw candidate keys are not unique")
+    frame = keys.with_row_index("_row")
+    bases = {c.removesuffix("_dm").removesuffix("_rk") for c in columns}
+    stats_columns = sorted(c for c in bases if c.startswith("it_"))
+    cached_columns = bases - set(stats_columns)
+    folders = [(data_cfg.get("feature_version", "v1"), False)]
+    folders.extend((version, True) for version in data_cfg.get("extra_feature_versions") or [])
+    if cached_columns:
+        for version, is_extra in folders:
+            # Co-visitation columns must come from the very version whose manifest was checked.
+            is_covis = is_extra and bool(covis_train_from(version))
+            wanted = {c for c in cached_columns if c.startswith("cf_") == is_covis}
+            if not wanted:
+                continue
+            folder = feature_dir(version, split)
+            parts = []
+            for path in paths:
+                cache_path = folder / path.name
+                if not cache_path.exists():
+                    raise FileNotFoundError(f"{cache_path}: missing candidate feature cache")
+                schema = pl.read_parquet_schema(cache_path)
+                available = sorted(wanted.intersection(schema))
+                parts.append(pl.read_parquet(cache_path, columns=["feed_id", "item_id", *available]))
+            cache = pl.concat(parts)
+            if cache.select(pl.struct("feed_id", "item_id").is_duplicated().any()).item():
+                raise ValueError(f"{folder}: duplicate candidate keys")
+            available = [c for c in cache.columns if c not in ("feed_id", "item_id")]
+            if not available:
+                continue
+            # Marker distinguishes a missing row from a legitimate null feature.
+            cache = cache.with_columns(pl.lit(True).alias("_matched"))
+            frame = frame.join(cache, on=["feed_id", "item_id"], how="left", maintain_order="left",
+                               validate="1:1")
+            if frame["_matched"].null_count():
+                raise ValueError(f"{folder}: candidate key missing from feature cache")
+            frame = frame.drop("_matched")
+            cached_columns -= set(available)
+            if not cached_columns:
+                break
+    if cached_columns:
+        raise ValueError(f"missing cached feature columns: {sorted(cached_columns)}")
+    if stats_columns:
+        until = data_cfg["item_stats_until"]
+        aged = data_cfg.get("eval_item_stats_until")
+        path = (item_stats_path("until", until) if split == "train" else
+                item_stats_path("until", aged) if aged else item_stats_path("full"))
+        stat = path.stat()
+        stats = _read_item_stats(path, tuple(stats_columns), (stat.st_ino, stat.st_size, stat.st_mtime_ns))
+        frame = frame.join(stats, on="item_id", how="left", maintain_order="left", validate="m:1")
+    for column in columns:
+        if column.endswith(("_dm", "_rk")):
+            base = column[:-3]
+            size = pl.len().over("feed_id")
+            expr = (pl.col(base) - pl.col(base).mean().over("feed_id") if column.endswith("_dm") else
+                    pl.col(base).rank("average").over("feed_id") / size)
+            frame = frame.with_columns(expr.alias(column))
+    frame = frame.sort("_row")
+    return frame.select(pl.col(columns).cast(pl.Float32)).to_numpy().astype(np.float32, copy=False)
+
+
+def read_feeds(paths: list[Path], split: str, train_cap_t1: int | None = None,
+               data_cfg: dict | None = None, tabular_columns: list[str] | None = None) -> FeedBlock:
     has_target = split != "test"
     columns = ["feed_id", "user_embedding", *CANDIDATE, *HISTORY] + (["target"] if has_target else [])
+    data_cfg = data_cfg or {}
+    dates = _date_filter(data_cfg) if split == "train" else None
+    if dates is not None:
+        columns.append("timestamp")
     feeds = pl.concat([pl.read_parquet(p, columns=columns) for p in paths])
+    if dates is not None:
+        feeds = feeds.filter(dates)
+    tabular = _hybrid_features(paths, feeds, split, data_cfg, tabular_columns) if tabular_columns else None
+    if train_cap_t1 is not None and train_cap_t1 < 0:
+        raise ValueError("train_cap_t1 must be nonnegative")
+    if split == "train" and train_cap_t1 is not None:
+        types = feeds["history__event_type"].to_list()
+        keep = []
+        for row in types:
+            seen = 0
+            selected = []
+            for index, event_type in enumerate(row):
+                seen += event_type == 1
+                if event_type != 1 or seen <= train_cap_t1:
+                    selected.append(index)
+            keep.append(selected)
+        for name in HISTORY:
+            rows = feeds[name].to_list()
+            feeds = feeds.with_columns(pl.Series(name, [[row[i] for i in idx] for row, idx in zip(rows, keep)],
+                                                dtype=feeds.schema[name]))
     c_len = feeds["item_id"].list.len().to_numpy()
     h_len = feeds["history__item_id__embedding_idx"].list.len().to_numpy()
     if h_len.max(initial=0) > MAX_HISTORY:
@@ -99,6 +239,7 @@ def read_feeds(paths: list[Path], split: str) -> FeedBlock:
         h_source=_flat(feeds, "history__event_source", h_len, np.int16),
         h_emb=local(h_idx),
         table=table,
+        tabular=tabular,
     )
 
 
@@ -136,10 +277,14 @@ def collate(block: FeedBlock, feeds: np.ndarray, neg_per_feed: int = 0, rng: np.
         "target": np.zeros((b, n), np.float32),
         "rows": np.full((b, n), -1, np.int64),
     }
+    if block.tabular is not None:
+        out["tabular"] = np.zeros((b, n, block.tabular.shape[1]), np.float32)
     out["user"] = block.user[feeds]  # int8; user rows are never missing (zeros at worst)
     for i, (k, rows) in enumerate(zip(feeds, picked)):
         m = len(rows)
         out["floats"][i, :m] = block.floats[rows]
+        if block.tabular is not None:
+            out["tabular"][i, :m] = block.tabular[rows]
         out["category"][i, :m] = block.category[rows]
         emb = block.c_emb[rows]
         out["c_emb"][i, :m] = block.table[emb]
@@ -159,3 +304,25 @@ def collate(block: FeedBlock, feeds: np.ndarray, neg_per_feed: int = 0, rng: np.
             out["h_source"][i, :hm] = block.h_source[hs]
             out["h_pad"][i, :hm] = False
     return out
+
+
+
+def feed_batches(block: FeedBlock, order: np.ndarray, batch_feeds: int,
+                 attention_budget: int | None = None):
+    """Yield full-feed batches whose padded attention matrix fits the configured budget."""
+    if batch_feeds < 1 or (attention_budget is not None and attention_budget < 1):
+        raise ValueError("batch_feeds and attention_budget must be positive")
+    batch = []
+    max_c = max_h = 0
+    for feed in order:
+        c = int(block.c_off[feed + 1] - block.c_off[feed])
+        h = int(block.h_off[feed + 1] - block.h_off[feed])
+        next_c, next_h = max(max_c, c), max(max_h, h)
+        too_large = attention_budget is not None and (len(batch) + 1) * (1 + next_c + next_h) ** 2 > attention_budget
+        if batch and (len(batch) == batch_feeds or too_large):
+            yield np.asarray(batch, dtype=np.int64)
+            batch, max_c, max_h = [], 0, 0
+        batch.append(feed)
+        max_c, max_h = max(max_c, c), max(max_h, h)
+    if batch:
+        yield np.asarray(batch, dtype=np.int64)
