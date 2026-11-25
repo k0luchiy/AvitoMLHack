@@ -39,11 +39,12 @@ DEFAULTS = dict(arch="decoder", width=128, layers=2, heads=4, dropout=0.1, candi
                 lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
                 eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, device="cuda", amp=True,
                 grad_clip=1.0, train_cap_t1=None, use_neuromorphic=True, stm_slots=8, top_k_events=8,
-                soft_reset=True, history_sees_candidates=False, history_attention=True, use_tabular=False,
+                soft_reset=True, use_astrocyte=False, history_sees_candidates=False, history_attention=True, use_tabular=False,
                 tabular_columns=None, attention_budget=None, numeric="ple16", ema=0.9995, betas=(0.9, 0.98))
 MODEL_KEYS = ("width", "layers", "heads", "dropout", "candidate_attention", "multitask")
 MONO_KEYS = ("width", "layers", "heads", "dropout", "use_neuromorphic", "stm_slots", "top_k_events",
-             "soft_reset", "history_sees_candidates", "history_attention", "candidate_attention")
+             "soft_reset", "use_astrocyte", "history_sees_candidates", "history_attention",
+             "candidate_attention")
 GRAPH_KEYS = ("width", "layers", "heads", "dropout", "pointwise", "candidate_attention",
               "tabular_features")
 GRAPH_DEFAULTS = dict(width=128, layers=3, heads=4, dropout=0.1, pointwise=False,
@@ -61,6 +62,8 @@ def nn_config(cfg: Config) -> dict:
     params = {**DEFAULTS, **dict(cfg.nn)}
     if params["arch"] == "mono_neuromorphic":
         params = DEFAULTS | MONO_DEFAULTS | cfg.nn
+        if params["use_astrocyte"] and not params["use_neuromorphic"]:
+            raise ValueError("nn.use_astrocyte requires nn.use_neuromorphic")
         if params["neg_per_feed"] or params["multitask"]:
             raise ValueError("mono_neuromorphic requires full feeds and a single scoring head")
         if params["numeric"] not in ("ple16", "raw"):
@@ -73,6 +76,8 @@ def nn_config(cfg: Config) -> dict:
             raise ValueError("feed_graph requires full feeds and a single scoring head")
     elif params["arch"] != "decoder":
         raise ValueError(f"nn: unknown architecture {params['arch']!r}")
+    if params["use_astrocyte"] and params["arch"] == "decoder":
+        raise ValueError("nn.use_astrocyte requires mono_neuromorphic")
     if params["use_tabular"] and params["arch"] == "decoder":
         raise ValueError("nn.use_tabular requires mono_neuromorphic or feed_graph")
     if any(params[key] < 1 for key in ("max_steps", "eval_every", "batch_feeds", "eval_batch_feeds")):

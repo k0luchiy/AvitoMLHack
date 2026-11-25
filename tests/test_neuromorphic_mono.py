@@ -204,8 +204,8 @@ def test_train_type1_cap_preserves_other_events_and_order(tmp_path, monkeypatch)
     load_embeddings.cache_clear()
 
 
-@pytest.mark.parametrize("hybrid", [False, True])
-def test_mono_train_save_load_and_predict(tmp_path, monkeypatch, hybrid):
+@pytest.mark.parametrize("hybrid,astrocyte", [(False, False), (True, False), (False, True)])
+def test_mono_train_save_load_and_predict(tmp_path, monkeypatch, hybrid, astrocyte):
     import polars as pl
 
     from avito_rank.core.config import Config
@@ -234,7 +234,8 @@ def test_mono_train_save_load_and_predict(tmp_path, monkeypatch, hybrid):
         "nn": {"arch": "mono_neuromorphic", "width": 16, "layers": 1, "heads": 2,
                "max_steps": 1, "eval_every": 1, "warmup": 1, "batch_feeds": 4,
                "workers": int(hybrid), "device": "cpu", "dropout": 0, "eval_batch_feeds": 4,
-               "use_tabular": hybrid, "tabular_columns": ["h_max"] if hybrid else None},
+               "use_tabular": hybrid, "tabular_columns": ["h_max"] if hybrid else None,
+               "use_astrocyte": astrocyte},
         "hooks": [],
     })
     train(cfg)
@@ -243,6 +244,7 @@ def test_mono_train_save_load_and_predict(tmp_path, monkeypatch, hybrid):
 
     metadata = json.loads((run / "model" / "model.json").read_text())
     assert metadata["params"]["numeric_bins"]
+    assert metadata["params"]["use_astrocyte"] == astrocyte
     expected = pl.read_parquet(run / "val_pred.parquet")
     actual = predict_nn(run / "model", "val", device="cpu")
     joined = expected.join(actual.rename({"score": "again"}), on=["feed_id", "item_id"], validate="1:1")
@@ -295,3 +297,33 @@ def test_hybrid_rejects_leaking_columns_and_time_windows(monkeypatch):
     with pytest.raises(ValueError, match="train_from"):
         nn_data.validate_tabular_config({"extra_feature_versions": ["cf1"], "train_from": "2026-09-16"},
                                         ["cf_sum"])
+
+
+def test_astrocyte_neutral_padding_and_gradients():
+    torch.manual_seed(31)
+    plain = NeuromorphicSTM(width=8, slots=2)
+    torch.manual_seed(31)
+    astro = NeuromorphicSTM(width=8, slots=2, use_astrocyte=True)
+    events = torch.randn(2, 5, 8)
+    mask = torch.zeros(2, 5, dtype=torch.bool)
+    expected, _ = plain(events, mask)
+    actual, _ = astro(events, mask)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+    with torch.no_grad():
+        astro.astro_strength.fill_(0.7)
+    actual, _ = astro(events, mask)
+    assert not torch.allclose(actual, expected)
+    padded, _ = astro(torch.cat([events, torch.zeros(2, 3, 8)], dim=1),
+                      torch.cat([mask, torch.ones(2, 3, dtype=torch.bool)], dim=1))
+    torch.testing.assert_close(actual, padded)
+    actual.square().sum().backward()
+    for parameter in (astro.astro_strength, astro.astro_logit_decay):
+        assert parameter.grad is not None
+        assert torch.isfinite(parameter.grad)
+        assert parameter.grad.abs() > 0
+
+
+def test_astrocyte_requires_neuromorphic_memory():
+    with pytest.raises(ValueError, match="requires use_neuromorphic"):
+        MonoTransformerRanker(use_neuromorphic=False, use_astrocyte=True)
