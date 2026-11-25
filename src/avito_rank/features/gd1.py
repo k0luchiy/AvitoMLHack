@@ -87,11 +87,13 @@ def build_e0(emb_map_path: Path, items_path: Path, out_path: Path, dim: int = 12
 
 
 def diffuse(pairs: pl.DataFrame, degrees: pl.DataFrame, e0: np.ndarray, items: np.ndarray,
-            until_ts: int | None = None) -> np.ndarray:
+            until_ts: int | None = None, chunk: int = 1_000_000,
+            dtype=np.float32) -> np.ndarray:
     """`E1 = D_I^-1 A_hat^T (A_hat E0)`, A_hat[u, i] = 1 / deg(u).
 
     pairs: (user_id, item_id, first_ts); degrees: (user_id, deg); e0 rows follow the sorted
     `items` array. Pairs are dropped when the user or the item is outside the table.
+    Item chunks keep the peak memory bounded for the 55M-item key set.
     """
     if until_ts is not None:
         pairs = pairs.filter(pl.col("first_ts") < until_ts)
@@ -114,19 +116,27 @@ def diffuse(pairs: pl.DataFrame, degrees: pl.DataFrame, e0: np.ndarray, items: n
         item_ok = np.zeros(len(pair_items), bool)
     keep = user_ok & item_ok
     if not keep.any():
-        return np.zeros((len(items), e0.shape[1]), np.float32)
+        return np.zeros((len(items), e0.shape[1]), dtype)
     import scipy.sparse as sp
 
     rows = user_pos[keep].astype(np.int32)
     cols = item_pos[keep].astype(np.int32)
     weights = 1.0 / deg_values[user_pos[keep]]
     a_hat = sp.coo_matrix((weights, (rows, cols)), shape=(len(users), len(items))).tocsr()
-    u1 = a_hat @ np.asarray(e0, np.float32)
+    dim = e0.shape[1]
+    u1 = np.zeros((len(users), dim), np.float32)
+    for start in range(0, len(items), chunk):
+        stop = min(start + chunk, len(items))
+        u1 += a_hat[:, start:stop] @ np.asarray(e0[start:stop], np.float32)
     item_degree = np.asarray(a_hat.sum(axis=0)).ravel()
-    e1 = a_hat.T @ u1
-    e1 = e1 / np.maximum(item_degree, EPS)[:, None]
-    e1[item_degree <= 0] = 0.0
-    return e1.astype(np.float32)
+    e1 = np.empty((len(items), dim), dtype)
+    for start in range(0, len(items), chunk):
+        stop = min(start + chunk, len(items))
+        part = a_hat[:, start:stop].T @ u1
+        part = part / np.maximum(item_degree[start:stop], EPS)[:, None]
+        part[item_degree[start:stop] <= 0] = 0.0
+        e1[start:stop] = part.astype(dtype)
+    return e1
 
 
 def build_e1(artifact_dir: Path, until: str, dim: int = 128,
@@ -142,11 +152,11 @@ def build_e1(artifact_dir: Path, until: str, dim: int = 128,
     )
     until_ts = msk_timestamp(until)
     e1_until = diffuse(pairs, degrees.select("user_id", "deg_until").rename({"deg_until": "deg"}),
-                       e0, items, until_ts)
-    np.save(artifact_dir / "E1_until.npy", e1_until.astype(np.float16))
+                       e0, items, until_ts, dtype=np.float16)
+    np.save(artifact_dir / "E1_until.npy", e1_until)
     e1_full = diffuse(pairs, degrees.select("user_id", "deg_full").rename({"deg_full": "deg"}),
-                      e0, items, None)
-    np.save(artifact_dir / "E1_full.npy", e1_full.astype(np.float16))
+                      e0, items, None, dtype=np.float16)
+    np.save(artifact_dir / "E1_full.npy", e1_full)
     (artifact_dir / "_params.json").write_text(json.dumps({
         "kind": "gd1", "until": until, "columns": COLUMNS, "weights": "1/deg(u)",
         "items": len(items), "dim": dim,
