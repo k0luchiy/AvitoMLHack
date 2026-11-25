@@ -38,6 +38,9 @@ def main():
     elif cfg.get("nn"):  # neural ranker (training/nn.py) reads the raw split itself
         from avito_rank.training.nn import predict_nn
         scores = predict_nn(run_dir(cfg.experiment.id) / "model", args.split, cfg.nn.get("device", "cuda"))
+    elif cfg.get("tabm"):  # tabular TabM ranker (training/tabm.py) reuses the feature table
+        from avito_rank.training.tabm import predict_tabm
+        scores = predict_tabm(run_dir(cfg.experiment.id) / "model", args.split, cfg.data)
     else:
         scores = predict_split(run_dir(cfg.experiment.id) / "model", args.split, cfg.data,
                                expected_init_from=(cfg.get("cv") or {}).get("init_from"))

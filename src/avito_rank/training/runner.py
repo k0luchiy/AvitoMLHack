@@ -206,6 +206,9 @@ def train(cfg: Config) -> dict:
     if cfg.get("blend"):
         from .blend import train_blend
         return train_blend(cfg)
+    if cfg.get("tabm"):
+        from .tabm import train_tabm
+        return train_tabm(cfg)
     if cfg.get("nn"):
         from .nn import train_nn  # torch: extra `nn`
         return train_nn(cfg)
