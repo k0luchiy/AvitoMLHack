@@ -15,7 +15,7 @@ import numpy as np
 import polars as pl
 
 from ..core.paths import feature_dir, run_dir
-from .context import add_context
+from .context import add_context, add_context_gaps
 from .covis import covis_train_from
 from .item_stats import item_stats_table, msk_timestamp
 from .user_cat_stats import user_cat_stats_table
@@ -137,6 +137,10 @@ def _load_shard(path, data_cfg, stats: pl.DataFrame | None, neg_per_feed: int, s
         frame = add_count_ratios(frame)
     if data_cfg.get("context", True):
         frame = add_context(frame, data_cfg.get("context_columns"))
+    gap_columns = data_cfg.get("context_gap_columns") or []
+    if gap_columns:
+        # H-059: only over the full feed, before negatives are sampled.
+        frame = add_context_gaps(frame, list(gap_columns), data_cfg.get("context_gap_scope", "category"))
     if neg_per_feed:
         noise = pl.Series("_r", np.random.default_rng(seed).random(len(frame)), dtype=pl.Float32)
         viewed = data_cfg.get("neg_viewed_margin")
