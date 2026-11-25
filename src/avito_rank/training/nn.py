@@ -28,12 +28,13 @@ from ..core.registry import HOOKS, LOSSES
 from ..loaders.reader import impression_files
 from ..nn.data import (CANDIDATE, COLLAB_COLUMNS, HISTORY, FeedBlock, collate, feed_batches,
                        read_feeds, validate_tabular_config)
+from ..nn.feed_graph import FeedGraphRanker
 from ..nn.model import NNRanker
 from ..nn.mono_transformer import MonoTransformerRanker
 from .runner import Runner, finish, prepare_run
 
 DEFAULTS = dict(arch="decoder", width=128, layers=2, heads=4, dropout=0.1, candidate_attention=True,
-                loss="listwise_softmax",
+                loss="listwise_softmax", pointwise=False,
                 multitask=False, prob_weight=0.1,
                 lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
                 eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, device="cuda", amp=True,
@@ -43,6 +44,10 @@ DEFAULTS = dict(arch="decoder", width=128, layers=2, heads=4, dropout=0.1, candi
 MODEL_KEYS = ("width", "layers", "heads", "dropout", "candidate_attention", "multitask")
 MONO_KEYS = ("width", "layers", "heads", "dropout", "use_neuromorphic", "stm_slots", "top_k_events",
              "soft_reset", "history_sees_candidates", "history_attention", "candidate_attention")
+GRAPH_KEYS = ("width", "layers", "heads", "dropout", "pointwise", "candidate_attention",
+              "tabular_features")
+GRAPH_DEFAULTS = dict(width=128, layers=3, heads=4, dropout=0.1, pointwise=False,
+                      attention_budget=1_000_000)
 MONO_DEFAULTS = dict(width=192, layers=4, heads=8, lr=5e-4, weight_decay=0.05, warmup=3000,
                      attention_budget=1_000_000)
 MONO_TABULAR_COLUMNS = (*COLLAB_COLUMNS, "cf_sum_dm", "cf_sum_rk", "cf_max_dm", "cf_max_rk")
@@ -62,10 +67,14 @@ def nn_config(cfg: Config) -> dict:
             raise ValueError("nn.numeric must be 'ple16' or 'raw'")
         if not 0 <= params["ema"] < 1:
             raise ValueError("nn.ema must be in [0, 1)")
+    elif params["arch"] == "feed_graph":
+        params = DEFAULTS | GRAPH_DEFAULTS | cfg.nn
+        if params["neg_per_feed"] or params["multitask"]:
+            raise ValueError("feed_graph requires full feeds and a single scoring head")
     elif params["arch"] != "decoder":
         raise ValueError(f"nn: unknown architecture {params['arch']!r}")
     if params["use_tabular"] and params["arch"] == "decoder":
-        raise ValueError("nn.use_tabular requires mono_neuromorphic")
+        raise ValueError("nn.use_tabular requires mono_neuromorphic or feed_graph")
     if any(params[key] < 1 for key in ("max_steps", "eval_every", "batch_feeds", "eval_batch_feeds")):
         raise ValueError("nn max_steps, eval_every, batch_feeds and eval_batch_feeds must be positive")
     if any(params[key] < 0 for key in ("train_files", "workers")):
@@ -172,6 +181,8 @@ def build_model(params: dict):
     kwargs = {k: v for k, v in params.items() if k != "arch"}
     if arch == "mono_neuromorphic":
         return MonoTransformerRanker(**kwargs)
+    if arch == "feed_graph":
+        return FeedGraphRanker(**{k: kwargs[k] for k in GRAPH_KEYS if k in kwargs})
     if arch == "decoder":
         return NNRanker(**{k: kwargs[k] for k in MODEL_KEYS if k in kwargs})
     raise ValueError(f"Unknown checkpoint architecture: {arch!r}")
@@ -218,9 +229,11 @@ def optimizer_for(model, params, mono):
 def train_nn(cfg: Config) -> dict:
     params = nn_config(cfg)
     mono = params["arch"] == "mono_neuromorphic"
+    graph = params["arch"] == "feed_graph"
+    full = mono or graph
     train_cap_t1 = params["train_cap_t1"]
     tabular_columns = ((params["tabular_columns"] or MONO_TABULAR_COLUMNS) if params["use_tabular"] else None)
-    data_cfg = cfg.data.to_dict() if mono else None
+    data_cfg = cfg.data.to_dict() if full else None
     if tabular_columns:
         validate_tabular_config(data_cfg, tabular_columns)
     files = impression_files("train")
@@ -232,7 +245,7 @@ def train_nn(cfg: Config) -> dict:
     torch.manual_seed(seed)
     device = torch.device(params["device"] if torch.cuda.is_available() or params["device"] == "cpu" else "cpu")
     amp = bool(params["amp"]) and device.type == "cuda"
-    eval_amp = amp and not mono
+    eval_amp = amp and not full
 
     started = time.time()
     val_paths = impression_files("val")
@@ -247,7 +260,7 @@ def train_nn(cfg: Config) -> dict:
     budget = params["attention_budget"]
     stream = TrainFeeds(files, params["batch_feeds"], params["neg_per_feed"], seed, train_cap_t1=train_cap_t1,
                         data_cfg=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
-                        full_batches_only=not mono)
+                        full_batches_only=not full)
     workers = min(params["workers"], len(files))
     loader = DataLoader(stream, batch_size=None, num_workers=workers, pin_memory=device.type == "cuda",
                         prefetch_factor=(1 if mono else 4) if workers else None, persistent_workers=bool(workers),
@@ -259,6 +272,9 @@ def train_nn(cfg: Config) -> dict:
         model_params.update(arch=params["arch"], tabular_features=len(tabular_columns or []))
         if params["numeric"] == "ple16":
             model_params["numeric_bins"] = fit_numeric_bins(files, data_cfg, train_cap_t1, seed)
+    elif graph:
+        model_params = {k: params[k] for k in GRAPH_KEYS if k in params}
+        model_params.update(arch=params["arch"], tabular_features=len(tabular_columns or []))
     model = build_model(model_params).to(device)
     ema = AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(params["ema"])) if mono else None
     loss_fn = LOSSES.build({"type": params["loss"]})
@@ -346,7 +362,7 @@ def train_nn(cfg: Config) -> dict:
         folder.mkdir(parents=True, exist_ok=True)
         torch.save(best_state, folder / "model.pt")
         meta = {"type": "nn_ranker", "params": model_params, "best_step": runner.best["step"]}
-        if mono:
+        if full:
             meta.update(data=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
                         eval_batch_feeds=params["eval_batch_feeds"])
         (folder / "model.json").write_text(json.dumps(meta, indent=1))
