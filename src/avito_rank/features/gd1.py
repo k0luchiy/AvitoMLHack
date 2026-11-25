@@ -65,20 +65,24 @@ def build_emb_map(files: list[Path], keys: np.ndarray, out_path: Path, workers: 
     return out_path
 
 
-def build_e0(emb_map_path: Path, items_path: Path, out_path: Path, dim: int = 128) -> Path:
-    """Dense float16 item content matrix in the order of `items.npy`."""
+def build_e0(emb_map_path: Path, items_path: Path, out_path: Path, dim: int = 128,
+             table: np.ndarray | None = None) -> Path:
+    """Dense float16 item content matrix in the order of `items.npy`; unseen items are zero."""
     mapping = pl.read_parquet(emb_map_path).sort("item_id")
     items = np.load(items_path)
-    if not np.array_equal(mapping["item_id"].to_numpy(), items):
-        raise ValueError("item_emb_idx and items.npy are not aligned")
-    table = load_embeddings("train")
+    mapping_items = mapping["item_id"].to_numpy()
+    pos = np.minimum(np.searchsorted(items, mapping_items), max(len(items) - 1, 0))
+    if len(items) and not np.array_equal(items[pos], mapping_items):
+        raise ValueError("item_emb_idx contains items missing from items.npy")
+    table = load_embeddings("train") if table is None else table
     idx = mapping["idx"].to_numpy()
-    out = np.empty((len(idx), dim), np.float16)
+    out = np.zeros((len(items), dim), np.float16)
     for start in range(0, len(idx), 1_000_000):
         stop = min(start + 1_000_000, len(idx))
-        out[start:stop] = np.asarray(table[idx[start:stop]], dtype=np.float16)
+        out[pos[start:stop]] = np.asarray(table[idx[start:stop]], dtype=np.float16)
     np.save(out_path, out)
-    logger.info(f"gd1 E0: {out.shape} float16, {out.nbytes / 1e9:.2f} GB")
+    logger.info(f"gd1 E0: {out.shape} float16, {out.nbytes / 1e9:.2f} GB, "
+                f"{len(idx)}/{len(items)} items with a train vector")
     return out_path
 
 

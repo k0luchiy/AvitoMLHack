@@ -4,7 +4,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from avito_rank.features.gd1 import (build_e1, build_emb_map, diffuse, gd1_train_from,
+from avito_rank.features.gd1 import (build_e0, build_e1, build_emb_map, diffuse, gd1_train_from,
                                     shard_features)
 from avito_rank.features.item_stats import msk_timestamp
 
@@ -91,6 +91,20 @@ def test_build_e1_writes_both_time_checkpoints(tmp_path):
     np.testing.assert_allclose(until[3], [0.0, 0.0], atol=1e-6)
     assert np.abs(full[3]).sum() > 0
     assert json.loads((tmp_path / "_params.json").read_text())["kind"] == "gd1"
+
+
+def test_build_e0_aligns_and_zero_fills(tmp_path):
+    items = np.array([10, 11, 12])
+    np.save(tmp_path / "items.npy", items)
+    pl.DataFrame({"item_id": [10, 12], "idx": [5, 7]}).write_parquet(tmp_path / "map.parquet")
+    table = np.arange(10 * 4, dtype=np.int8).reshape(10, 4)
+    build_e0(tmp_path / "map.parquet", tmp_path / "items.npy", tmp_path / "E0.npy",
+             dim=4, table=table)
+    e0 = np.load(tmp_path / "E0.npy")
+    assert e0.shape == (3, 4) and e0.dtype == np.float16
+    np.testing.assert_array_equal(e0[0], table[5].astype(np.float16))
+    np.testing.assert_array_equal(e0[1], np.zeros(4, np.float16))
+    np.testing.assert_array_equal(e0[2], table[7].astype(np.float16))
 
 
 def test_gd1_train_from_reads_manifest(tmp_path, monkeypatch):
