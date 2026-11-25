@@ -1,13 +1,13 @@
 ---
 id: E-20261124-nn-multitask-full
 hypothesis: H-042
-status: draft
+status: done
 owner: k0luchiy
 created: 2026-11-24
 baseline: E-20261124-nn-listwise-full
-decision: null
+decision: rejected
 public_ndcg: null
-val_ndcg: null
+val_ndcg: 0.35779
 delta: null
 delta_ci95: null
 ---
@@ -31,9 +31,32 @@ H-042 — multi-task: общий encoder, две головы (ранжиров�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-25T19:09:56, commit `3922f2f` (dirty), артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261124-nn-multitask-full`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.35779** |
+| val NDCG@10 | 0.22691 |
+| val NDCG@30 | 0.29616 |
+| лучший шаг | 20000 |
+| train: лент / строк | 1,920,000 / 150,447,668 |
+| признаков | 12 |
+| время обучения, с | 871 |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5604 (2693), recall@30 1.000, miss@30 0, 21-50: 0.3948 (3286), recall@30 0.947, miss@30 228, 51-100: 0.3137 (3138), recall@30 0.665, miss@30 1583, 101-300: 0.2581 (5306), recall@30 0.354, miss@30 6629
+- history: 0: 0.3500 (194), recall@30 0.671, miss@30 83, 1-63: 0.3661 (1760), recall@30 0.702, miss@30 763, 64-255: 0.3608 (8293), recall@30 0.674, miss@30 5031, 256: 0.3488 (4176), recall@30 0.674, miss@30 2563
+- n_pos_bin: 1: 0.3518 (10742), recall@30 0.718, miss@30 3026, 2: 0.3569 (2217), recall@30 0.609, miss@30 1735, 3: 0.3730 (726), recall@30 0.516, miss@30 1054, 4+: 0.4327 (738), recall@30 0.449, miss@30 2625
 <!-- results:end -->
 
 ## Выводы и решение
 
-_Заполняется после запуска._
+**0.35779** (best step 20k) — на **−0.00407** [−0.00636, −0.00195] ниже `nn-listwise-full`
+(0.36186), CI ниже нуля. `ListMLE + 0.1·BCE`: вероятностная голова делит энкодер с
+ranking-головой, а ListMLE уже в smoke был слабее listwise (0.35482 против 0.35642);
+ранняя остановка на 20k. `prob_pred.parquet` сохранён (Brier/ECE ещё не считались) — это
+диагностический артефакт для H-047, не ranking-модель.
+
+Критерий «≥ listwise или в пределах шума» не выполнен. **Решение:** `rejected` как
+ranking-модель; вероятностная голова остаётся материалом для калибровки.
