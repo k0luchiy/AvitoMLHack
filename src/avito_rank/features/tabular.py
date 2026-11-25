@@ -17,6 +17,7 @@ import polars as pl
 from ..core.paths import feature_dir, run_dir
 from .context import add_context, add_context_gaps
 from .covis import covis_train_from
+from .gd1 import gd1_train_from
 from .item_stats import item_stats_table, msk_timestamp
 from .user_cat_stats import user_cat_stats_table
 
@@ -255,9 +256,11 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean
     extra_dirs = [feature_dir(v, split) for v in data_cfg.get("extra_feature_versions") or []]
     if is_train:
         for version in data_cfg.get("extra_feature_versions") or []:
-            first = covis_train_from(version)
+            covis_first = covis_train_from(version)
+            first = covis_first or gd1_train_from(version)
             if first and (not data_cfg.get("train_from") or data_cfg["train_from"] < first):
-                raise ValueError(f"{version}: co-visitation for train rows only from {first} "
+                kind = "co-visitation" if covis_first else "gd1"
+                raise ValueError(f"{version}: {kind} for train rows only from {first} "
                                  f"(data.train_from={data_cfg.get('train_from')}); earlier rows are NaN")
 
     stats = None

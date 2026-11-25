@@ -14,6 +14,7 @@ import polars as pl
 from ..loaders.embeddings import load_embeddings
 from ..core.paths import feature_dir
 from ..features.covis import covis_train_from
+from ..features.gd1 import gd1_train_from
 from ..features.item_stats import item_stats_path
 from ..features.tabular import _date_filter
 
@@ -93,11 +94,16 @@ def validate_tabular_config(data_cfg: dict, tabular_columns: list[str], split: s
             raise ValueError(f"item stats until {until} require train_from >= {until}")
     versions = data_cfg.get("extra_feature_versions") or []
     covis_cutoffs = {version: covis_train_from(version) for version in versions}
+    gd1_cutoffs = {version: gd1_train_from(version) for version in versions}
+    cutoffs = {version: covis_cutoffs[version] or gd1_cutoffs[version] for version in versions}
     if any(c.removesuffix("_dm").removesuffix("_rk").startswith("cf_") for c in columns):
         if not any(covis_cutoffs.values()):
             raise ValueError("co-visitation features require a train cache manifest with train_from")
+    if any(c.startswith("gd1_") for c in columns):
+        if not any(gd1_cutoffs.values()):
+            raise ValueError("gd1 features require a train cache manifest with kind='gd1' and train_from")
     if split == "train":
-        for version, first in covis_cutoffs.items():
+        for version, first in cutoffs.items():
             if first and (not data_cfg.get("train_from") or data_cfg["train_from"] < first):
                 raise ValueError(f"{version} requires train_from >= {first}")
 
