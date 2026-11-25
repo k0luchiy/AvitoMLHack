@@ -1,15 +1,15 @@
 ---
 id: E-20261125-blend-tabm
 hypothesis: H-064
-status: draft
+status: done
 owner: k0luchiy
 created: 2026-11-25
 baseline: E-20261124-blend-top3
-decision: null
+decision: rejected
 public_ndcg: null
-val_ndcg: null
-delta: null
-delta_ci95: null
+val_ndcg: 0.37834
+delta: -0.00121
+delta_ci95: [-0.0021, -0.00041]
 ---
 
 # E-20261125-blend-tabm
@@ -37,9 +37,27 @@ within-feed Spearman с `lgb-covis-full` — **0.922** (медиана 0.939), �
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-25T19:27:39, commit `unknown`, артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261125-blend-tabm`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37834** |
+| val NDCG@10 | 0.25395 |
+| val NDCG@30 | 0.32271 |
+| участники смеси (веса) | `E-20261124-lgb-item-stats-full` (0.25), `E-20261124-lgb-covis-full` (0.25), `E-20261124-cb-covis-full` (0.25), `E-20261125-tabm-listwise` (0.25) |
+| Δ к `E-20261124-blend-top3` (95% CI) | -0.00121 [-0.00210, -0.00041] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5748 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4185 (3286), recall@30 0.964, miss@30 160, 51-100: 0.3394 (3138), recall@30 0.706, miss@30 1412, 101-300: 0.2767 (5306), recall@30 0.404, miss@30 6142
+- history: 0: 0.3696 (194), recall@30 0.716, miss@30 72, 1-63: 0.3911 (1760), recall@30 0.741, miss@30 681, 64-255: 0.3805 (8293), recall@30 0.704, miss@30 4622, 256: 0.3691 (4176), recall@30 0.703, miss@30 2339
+- n_pos_bin: 1: 0.3741 (10742), recall@30 0.749, miss@30 2700, 2: 0.3731 (2217), recall@30 0.638, miss@30 1604, 3: 0.3875 (726), recall@30 0.551, miss@30 978, 4+: 0.4460 (738), recall@30 0.493, miss@30 2432
 <!-- results:end -->
 
 ## Выводы и решение
 
-_Заполняется после запуска._
+**0.37834** — на **−0.00121** [−0.00210, −0.00041] хуже `E-20261124-blend-top3` (0.37954);
+CI ниже нуля. Причина: TabM одиночно 0.37507 против 0.379–0.3795 у GBDT, и равный вес 0.25
+разбавляет сильных участников. Подбирать вес на том же val — нарушение протокола.
+
+**Решение:** `rejected`; TabM не входит в финальную смесь, остаётся диагностикой.
