@@ -303,7 +303,7 @@ def train_tournament(cfg: Config) -> dict:
         (folder / "model.json").write_text(json.dumps(meta, indent=1))
 
     train_info = {
-        "pairs": int(len(yp)), "holdout_pairs": int(len(yv)),
+        "rows": int(len(yp)), "pairs": int(len(yp)), "holdout_pairs": int(len(yv)),
         "feeds": len(train_feeds), "holdout_feeds": len(holdout_feeds),
         "pair_features": len(pair_features) + len(PAIR_EXTRAS),
         "base": params["base"], "top_n": int(params["top_n"]),

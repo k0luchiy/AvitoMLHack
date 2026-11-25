@@ -97,3 +97,16 @@ def test_tournament_config_rejects_unknown_keys():
 
 def test_pair_extras_are_part_of_the_pair_width():
     assert PAIR_EXTRAS == ("same_category", "cat_share_diff")
+
+
+def test_results_render_accepts_pair_train_info(tmp_path):
+    from avito_rank.training.report import render
+
+    results = {
+        "finished": "2026-11-26T00:00:00", "git": {"commit": "abcdef1", "dirty": False},
+        "val": {"ndcg": 0.3, "ndcg_at_10": 0.2, "ndcg_at_30": 0.25},
+        "train": {"feeds": 2, "rows": 10, "pairs": 10}, "best_step": 0,
+        "n_features": 75, "train_time_sec": 1, "slices": {},
+    }
+    text = render(results, tmp_path)
+    assert "2 / 10" in text
