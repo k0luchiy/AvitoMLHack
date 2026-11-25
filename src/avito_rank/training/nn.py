@@ -298,7 +298,7 @@ def train_nn(cfg: Config) -> dict:
     fit_started = time.time()
     model.train()
     for step, loaded in enumerate(loader, start=1):
-        microbatches = loaded if mono else [loaded]
+        microbatches = loaded if (mono or graph) else [loaded]
         feed_counts = [len(batch["c_pad"]) for batch in microbatches]
         row_counts = [int((~batch["c_pad"]).sum()) for batch in microbatches]
         # Match the unsplit objective for both feed- and row-averaged losses.
