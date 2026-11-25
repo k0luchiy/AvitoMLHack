@@ -27,8 +27,10 @@ class MonoTransformerRanker(nn.Module):
     def __init__(self, width=128, layers=2, heads=4, dropout=0.1,
                  use_neuromorphic=True, history_sees_candidates=False, history_attention=True,
                  stm_slots=8, top_k_events=0, soft_reset=True, tabular_features=0,
-                 numeric_bins=None, candidate_attention=True):
+                 numeric_bins=None, candidate_attention=True, use_astrocyte=False):
         super().__init__()
+        if use_astrocyte and not use_neuromorphic:
+            raise ValueError("use_astrocyte requires use_neuromorphic")
         self.width = width
         self.heads = heads
         self.use_neuromorphic = use_neuromorphic
@@ -69,7 +71,7 @@ class MonoTransformerRanker(nn.Module):
         self.score = nn.Sequential(nn.Linear(width + 4, width), nn.GELU(), nn.Linear(width, 1))
         # Optional branches share the same initial transformer and data-independent RNG state.
         with torch.random.fork_rng(devices=[]):
-            self.stm = NeuromorphicSTM(width, stm_slots, top_k_events, soft_reset) if use_neuromorphic else None
+            self.stm = NeuromorphicSTM(width, stm_slots, top_k_events, soft_reset, use_astrocyte) if use_neuromorphic else None
             self.tabular = TabularEncoder(tabular_features, width) if tabular_features else None
 
     @staticmethod

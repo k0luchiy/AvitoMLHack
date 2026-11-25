@@ -20,13 +20,15 @@ class SpikeFn(torch.autograd.Function):
 class NeuromorphicSTM(nn.Module):
     """Process events oldest first; masked positions leave every state untouched."""
 
-    def __init__(self, width: int, slots: int = 8, top_k_events: int = 0, soft_reset: bool = True):
+    def __init__(self, width: int, slots: int = 8, top_k_events: int = 0, soft_reset: bool = True,
+                 use_astrocyte: bool = False):
         super().__init__()
         if slots < 1 or top_k_events < 0:
             raise ValueError("slots must be positive and top_k_events nonnegative")
         self.slots = slots
         self.top_k_events = top_k_events
         self.soft_reset = soft_reset
+        self.use_astrocyte = use_astrocyte
         self.input_projection = nn.Linear(width, width)
         self.beta_projection = nn.Linear(width, width)
         nn.init.zeros_(self.beta_projection.weight)
@@ -41,6 +43,9 @@ class NeuromorphicSTM(nn.Module):
         self.event_projection = nn.Linear(width, width) if top_k_events else None
         self.slot_projection = nn.Linear(3 * width, slots * width)
         self.width = width
+        if use_astrocyte:
+            self.astro_logit_decay = nn.Parameter(torch.tensor(3.0))
+            self.astro_strength = nn.Parameter(torch.tensor(0.0))
 
     def forward(self, events: torch.Tensor, padding: torch.Tensor):
         batch, length, width = events.shape
@@ -53,6 +58,9 @@ class NeuromorphicSTM(nn.Module):
             resource = torch.ones_like(state)
             utilization = torch.sigmoid(self.logit_utilization).expand_as(state)
             spike = torch.zeros_like(state)
+            if self.use_astrocyte:
+                astro = events.new_zeros((batch, 1))
+                astro_decay = torch.sigmoid(self.astro_logit_decay)
             pooled = torch.zeros_like(state)
             pool_weight = torch.zeros((batch, 1), device=events.device)
             recovery = torch.sigmoid(self.logit_recovery)
@@ -67,11 +75,18 @@ class NeuromorphicSTM(nn.Module):
                 next_u = next_u + base_u * (1 - next_u)
                 next_x = resource + recovery * (1 - resource)
                 current = next_u * next_x * drive[:, index]
+                if self.use_astrocyte:
+                    # The previous slow activity modulates transmission for this event.
+                    current = current * (1 + torch.tanh(self.astro_strength) * astro)
                 next_x = next_x * (1 - next_u)
                 next_v = beta[:, index] * state + (1 - beta[:, index]) * current
                 if self.soft_reset:
                     next_v = next_v - self.reset_scale * spike * threshold
                 next_s = SpikeFn.apply(next_v - threshold)
+                if self.use_astrocyte:
+                    activity = torch.tanh(drive[:, index].abs().mean(dim=-1, keepdim=True))
+                    next_astro = astro_decay * astro + (1 - astro_decay) * activity
+                    astro = torch.where(valid, next_astro, astro)
                 state = torch.where(valid, next_v, state)
                 resource = torch.where(valid, next_x, resource)
                 utilization = torch.where(valid, next_u, utilization)
