@@ -22,6 +22,8 @@ data = dict(
     count_ratios=False,      # add h_cnt_*/h_n*/u_n normalized by hist_len
     context=True,            # in-feed rank / deviation features
     context_columns=None,    # None = avito_rank.features.context.DEFAULT_COLUMNS
+    context_gap_columns=[],  # H-059: x - max(x) within feed or (feed, category)
+    context_gap_scope="category",  # category | feed | both
     train_from=None,         # train only: keep feeds from this MSK date ("2026-09-17"), whole feeds
     train_until=None,        # train only: keep feeds before this MSK date
     item_stats=False,        # join train-only item statistics (tools/build_item_stats.py)
