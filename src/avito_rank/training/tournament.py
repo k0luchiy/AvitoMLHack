@@ -323,10 +323,11 @@ def predict_tournament(model_dir: Path, split: str, data_cfg: dict) -> pl.DataFr
         raise ValueError(f"{model_dir}: not a tournament model")
     booster = lgb.Booster(model_file=str(Path(model_dir) / "model.txt"))
     table = load_table(split, data_cfg)
-    missing = set(meta["features"]) - set(table.features)
+    missing = set(meta["features"]) - set(table.frame.columns)
     if missing:
         raise ValueError(f"Features missing in {split}: {sorted(missing)[:10]}")
     base = _base_scores(table.frame, split, meta["base"])
-    score = rerank(table.X, table.frame, meta["features"], base, booster,
+    X = table.frame.select(pl.col(meta["features"]).cast(pl.Float32)).to_numpy()
+    score = rerank(X, table.frame, meta["features"], base, booster,
                    meta["pair_features"], int(meta["top_n"]))
     return table.keys.with_columns(pl.Series("score", score))
