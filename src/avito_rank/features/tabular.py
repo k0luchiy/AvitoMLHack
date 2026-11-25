@@ -225,15 +225,20 @@ def _features(columns: list[str], data_cfg: dict) -> list[str]:
     return sorted(c for c in columns if c not in excluded and c not in drop)
 
 
-def _lean(parts: list[pl.DataFrame], features: list[str]) -> tuple[pl.DataFrame, np.ndarray]:
+def _lean(parts: list[pl.DataFrame], features: list[str], keep_columns: tuple[str, ...] = ()) -> tuple[pl.DataFrame, np.ndarray]:
     """Same rows and order as concat(parts).sort("feed_id", maintain_order=True), but the matrix
-    is filled shard by shard and each shard's feature columns are released right after."""
+    is filled shard by shard and each shard's feature columns are released right after.
+    `keep_columns` are feature columns that the frame must also keep (e.g. `category_id` for
+    pair construction), even though they stay in the matrix."""
+    missing = set(keep_columns) - set(parts[0].columns)
+    if missing:
+        raise ValueError(f"lean load: keep_columns missing from the cache: {sorted(missing)}")
     feed = np.concatenate([part["feed_id"].to_numpy() for part in parts])
     order = np.argsort(feed, kind="stable")
     target_row = np.empty_like(order)
     target_row[order] = np.arange(len(order))
     matrix = np.empty((len(feed), len(features)), np.float32)
-    keep = [c for c in parts[0].columns if c not in features or c in KEYS + LABELS]
+    keep = [c for c in parts[0].columns if c not in features or c in KEYS + LABELS or c in keep_columns]
     offset = 0
     for i, part in enumerate(parts):
         n = part.height
@@ -244,7 +249,8 @@ def _lean(parts: list[pl.DataFrame], features: list[str]) -> tuple[pl.DataFrame,
     return frame, matrix
 
 
-def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean: bool = False) -> Table:
+def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean: bool = False,
+               keep_columns: tuple[str, ...] = ()) -> Table:
     is_train = split == "train"
     stacked = stacked_scores(split, list(data_cfg.get("stack_from") or []))
     folder = feature_dir(data_cfg["feature_version"], split)
@@ -309,7 +315,7 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean
         # columns are selected by name.
         if any(set(part.columns) != set(parts[0].columns) for part in parts):
             raise ValueError("lean load needs the same columns in every shard")
-        frame, matrix = _lean(parts, features)
+        frame, matrix = _lean(parts, features, keep_columns)
         return Table(frame, features, matrix)
     frame = pl.concat(parts, how="diagonal_relaxed").sort("feed_id", maintain_order=True)  # align by name
     return Table(frame, features)

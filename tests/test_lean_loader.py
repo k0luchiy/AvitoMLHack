@@ -71,3 +71,12 @@ def test_extra_feature_version_must_exist_for_every_shard(cache):
     (cache / "features" / "x" / "val" / "0001.parquet").unlink()
     with pytest.raises(FileNotFoundError, match="build that feature version"):
         load_table("val", {"feature_version": "t", "context": False, "extra_feature_versions": ["x"]})
+
+
+def test_lean_keeps_requested_feature_columns(cache):
+    cfg = {"feature_version": "t", "context": True, "context_columns": ["f1"], "neg_per_feed": 3}
+    table = load_table("train", cfg, seed=3, lean=True, keep_columns=("category_id",))
+    assert "category_id" in table.frame.columns and "category_id" in table.features
+    assert "f1" not in table.frame.columns  # features stay only in the matrix
+    with pytest.raises(ValueError, match="keep_columns missing"):
+        load_table("train", cfg, seed=3, lean=True, keep_columns=("no_such_column",))

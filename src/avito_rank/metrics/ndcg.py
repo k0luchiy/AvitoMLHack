@@ -40,11 +40,13 @@ def ndcg_report(feed, score, target) -> dict:
     }
 
 
-def paired_bootstrap(feed, score_a, score_b, target, n: int = 1000, seed: int = 0) -> dict:
+def paired_bootstrap(feed, score_a, score_b, target, n: int = 1000, seed: int = 0,
+                     top: int | None = None) -> dict:
     """Bootstrap over feeds of NDCG(b) - NDCG(a). Val has only ~14k feeds, so check
-    that the confidence interval excludes zero before trusting a small gain."""
-    _, a = ndcg_per_feed(feed, score_a, target)
-    _, b = ndcg_per_feed(feed, score_b, target)
+    that the confidence interval excludes zero before trusting a small gain.
+    `top` computes the same difference for NDCG@top (e.g. 30 for the tournament gate)."""
+    _, a = ndcg_per_feed(feed, score_a, target, top)
+    _, b = ndcg_per_feed(feed, score_b, target, top)
     diff = b - a
     rng = np.random.default_rng(seed)
     samples = diff[rng.integers(0, len(diff), size=(n, len(diff)))].mean(axis=1)

@@ -41,6 +41,9 @@ def main():
     elif cfg.get("tabm"):  # tabular TabM ranker (training/tabm.py) reuses the feature table
         from avito_rank.training.tabm import predict_tabm
         scores = predict_tabm(run_dir(cfg.experiment.id) / "model", args.split, cfg.data)
+    elif cfg.get("tournament"):  # pairwise top-N reranker (training/tournament.py)
+        from avito_rank.training.tournament import predict_tournament
+        scores = predict_tournament(run_dir(cfg.experiment.id) / "model", args.split, cfg.data)
     else:
         scores = predict_split(run_dir(cfg.experiment.id) / "model", args.split, cfg.data,
                                expected_init_from=(cfg.get("cv") or {}).get("init_from"))

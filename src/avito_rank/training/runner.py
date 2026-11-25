@@ -209,6 +209,9 @@ def train(cfg: Config) -> dict:
     if cfg.get("tabm"):
         from .tabm import train_tabm
         return train_tabm(cfg)
+    if cfg.get("tournament"):
+        from .tournament import train_tournament
+        return train_tournament(cfg)
     if cfg.get("nn"):
         from .nn import train_nn  # torch: extra `nn`
         return train_nn(cfg)
@@ -298,6 +301,9 @@ def finish(cfg: Config, out: Path, runner: Runner, val_frame: pl.DataFrame, trai
             ).join(pred_frame, on=["feed_id", "item_id"])
             results["vs_baseline"] = {"baseline": baseline, **paired_bootstrap(
                 joined["feed_id"].to_numpy(), joined["base"].to_numpy(), joined["score"].to_numpy(), joined["target"].to_numpy())}
+            results["vs_baseline_ndcg30"] = {"baseline": baseline, **paired_bootstrap(
+                joined["feed_id"].to_numpy(), joined["base"].to_numpy(), joined["score"].to_numpy(),
+                joined["target"].to_numpy(), top=30)}
         else:
             logger.warning(f"baseline {baseline}: no val_pred.parquet in {base_path.parent}")
 
