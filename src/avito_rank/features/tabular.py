@@ -52,7 +52,8 @@ class Table:
 
     @property
     def groups(self) -> np.ndarray:
-        return self.frame.group_by("feed_id", maintain_order=True).len()["len"].to_numpy()
+        # Polars len() is unsigned; NumPy 2 refuses uint64 -> int64 in np.repeat (CatBoost).
+        return self.frame.group_by("feed_id", maintain_order=True).len()["len"].to_numpy().astype(np.int64, copy=False)
 
     @property
     def keys(self) -> pl.DataFrame:
