@@ -17,6 +17,7 @@ from ..features.covis import covis_train_from
 from ..features.gd1 import gd1_train_from
 from ..features.item_stats import item_stats_path
 from ..features.tabular import _date_filter
+from ..loaders.reader import impression_files
 
 FLOATS = ["f1", "f2", "f3", "f4", "f5"]
 CANDIDATE = ["item_id", "category_id", *FLOATS, "item_id__embedding_idx"]
@@ -129,6 +130,9 @@ def _hybrid_features(paths: list[Path], feeds: pl.DataFrame, split: str,
     cached_columns = bases - set(stats_columns)
     folders = [(data_cfg.get("feature_version", "v1"), False)]
     folders.extend((version, True) for version in data_cfg.get("extra_feature_versions") or [])
+    # Feature caches are numbered by the position of the raw shard in the split (0000.parquet),
+    # not by the raw file name (part-00000-....parquet): map the requested paths first.
+    shard_index = {str(Path(p).resolve()): i for i, p in enumerate(impression_files(split))}
     if cached_columns:
         for version, is_extra in folders:
             # Co-visitation columns must come from the very version whose manifest was checked.
@@ -139,7 +143,14 @@ def _hybrid_features(paths: list[Path], feeds: pl.DataFrame, split: str,
             folder = feature_dir(version, split)
             parts = []
             for path in paths:
+                # Canonical caches are numbered by the shard position (0000.parquet); a cache
+                # named after the raw file is accepted for legacy/test layouts.
                 cache_path = folder / path.name
+                if not cache_path.exists():
+                    index = shard_index.get(str(Path(path).resolve()))
+                    if index is None:
+                        raise FileNotFoundError(f"{path}: raw shard is not in {split}")
+                    cache_path = folder / f"{index:04d}.parquet"
                 if not cache_path.exists():
                     raise FileNotFoundError(f"{cache_path}: missing candidate feature cache")
                 schema = pl.read_parquet_schema(cache_path)

@@ -156,3 +156,16 @@ def test_multitask_head_returns_scores_and_probability_logits(data):
     assert scores.shape == batch["c_pad"].shape
     assert probability.shape == batch["c_pad"].shape
     assert torch.isfinite(scores).all() and torch.isfinite(probability).all()
+
+
+def test_hybrid_features_map_raw_shards_to_cache_numbers(data):
+    root, _ = data
+    raw = sorted((root / "competition" / "val" / "impressions").glob("*.parquet"))
+    cache = root / "work" / "features" / "t" / "val"
+    cache.mkdir(parents=True, exist_ok=True)
+    for k, path in enumerate(raw):
+        feeds = pl.read_parquet(path).explode(["item_id", "f1"])
+        feeds.select("feed_id", "item_id", "f1").write_parquet(cache / f"{k:04d}.parquet")
+    block = read_feeds(raw, "val", data_cfg={"feature_version": "t"}, tabular_columns=["f1"])
+    assert block.tabular is not None
+    assert block.tabular.shape == (len(block.item_id), 1)
