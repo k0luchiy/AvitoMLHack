@@ -1,15 +1,15 @@
 ---
 id: E-20261124-cb-covis-full
 hypothesis: H-008
-status: draft
+status: done
 owner: k0luchiy
 created: 2026-11-24
 baseline: E-20261124-lgb-item-stats-full
-decision: null
+decision: accepted
 public_ndcg: null
-val_ndcg: null
-delta: null
-delta_ci95: null
+val_ndcg: 0.37931
+delta: 0.00514
+delta_ci95: [0.00304, 0.00717]
 ---
 
 # E-20261124-cb-covis-full
@@ -31,9 +31,28 @@ H-008 — CatBoost YetiRank на тех же признаках. На 170 шар
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-25T04:24:08, commit `3922f2f` (dirty), артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261124-cb-covis-full`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37931** |
+| val NDCG@10 | 0.25493 |
+| val NDCG@30 | 0.32329 |
+| лучший шаг | 1500 |
+| train: лент / строк | 758,764 / 23,954,214 |
+| признаков | 136 |
+| время обучения, с | 15199 |
+| Δ к `E-20261124-lgb-item-stats-full` (95% CI) | +0.00514 [+0.00304, +0.00717] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5774 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4195 (3286), recall@30 0.964, miss@30 160, 51-100: 0.3389 (3138), recall@30 0.703, miss@30 1423, 101-300: 0.2778 (5306), recall@30 0.401, miss@30 6187
+- history: 0: 0.3706 (194), recall@30 0.688, miss@30 79, 1-63: 0.3917 (1760), recall@30 0.735, miss@30 694, 64-255: 0.3816 (8293), recall@30 0.703, miss@30 4646, 256: 0.3699 (4176), recall@30 0.703, miss@30 2351
+- n_pos_bin: 1: 0.3748 (10742), recall@30 0.746, miss@30 2724, 2: 0.3757 (2217), recall@30 0.640, miss@30 1597, 3: 0.3867 (726), recall@30 0.547, miss@30 987, 4+: 0.4485 (738), recall@30 0.487, miss@30 2462
 <!-- results:end -->
 
 ## Выводы и решение
 
-_Заполняется после запуска._
+CatBoost YetiRank: **0.37931** (step 1500, 4 ч 13 мин), Δ **+0.00514** [+0.00304, +0.00717] к item-stats-full. Лучший шаг совпал с последней итерацией — плато не достигнуто; 2500 раундов могут дать ещё немного. `n_pos=1` 0.37480, 101–300 0.27780.
+
+**Решение:** `accepted`.

@@ -1,15 +1,15 @@
 ---
 id: E-20261124-blend-top3
 hypothesis: H-018
-status: draft
+status: done
 owner: k0luchiy
 created: 2026-11-24
 baseline: E-20261124-lgb-covis-full
-decision: null
+decision: inconclusive
 public_ndcg: null
-val_ndcg: null
-delta: null
-delta_ci95: null
+val_ndcg: 0.37954
+delta: 0.00015
+delta_ci95: [-0.00107, 0.00143]
 ---
 
 # E-20261124-blend-top3
@@ -30,9 +30,25 @@ H-018 — смесь непохожих моделей. На 170 шардах `b
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-25T04:27:49, commit `3922f2f` (dirty), артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261124-blend-top3`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37954** |
+| val NDCG@10 | 0.25500 |
+| val NDCG@30 | 0.32419 |
+| участники смеси (веса) | `E-20261124-lgb-item-stats-full` (0.333333), `E-20261124-lgb-covis-full` (0.333333), `E-20261124-cb-covis-full` (0.333333) |
+| Δ к `E-20261124-lgb-covis-full` (95% CI) | +0.00015 [-0.00107, +0.00143] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5764 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4198 (3286), recall@30 0.964, miss@30 161, 51-100: 0.3401 (3138), recall@30 0.709, miss@30 1404, 101-300: 0.2781 (5306), recall@30 0.406, miss@30 6136
+- history: 0: 0.3716 (194), recall@30 0.737, miss@30 67, 1-63: 0.3931 (1760), recall@30 0.742, miss@30 678, 64-255: 0.3822 (8293), recall@30 0.705, miss@30 4616, 256: 0.3689 (4176), recall@30 0.705, miss@30 2340
+- n_pos_bin: 1: 0.3754 (10742), recall@30 0.750, miss@30 2681, 2: 0.3745 (2217), recall@30 0.639, miss@30 1601, 3: 0.3883 (726), recall@30 0.550, miss@30 981, 4+: 0.4460 (738), recall@30 0.493, miss@30 2438
 <!-- results:end -->
 
 ## Выводы и решение
 
-_Заполняется после запуска._
+**0.37954** — лучшая смесь, но Δ к covis-full **+0.00015** [−0.00107, +0.00143], CI включает 0. Добавление CatBoost к covis+item-stats не выводит за шум; блендинг на 512 исчерпан.
+
+**Решение:** `inconclusive`.
