@@ -35,6 +35,7 @@ from .runner import Runner, finish, prepare_run
 SHARED_DEFAULTS = dict(arch="decoder", width=128, layers=2, heads=4, dropout=0.1, candidate_attention=True,
                        loss="listwise_softmax",
                        multitask=False, prob_weight=0.1,
+                       modality_dropout=0.0, modality_dropout_end=None, modality_dropout_decay_frac=0.5,
                        lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
                        eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, device="cuda", amp=True,
                        grad_clip=1.0, train_cap_t1=None)
@@ -58,6 +59,8 @@ def nn_config(cfg: Config) -> dict:
         raise ValueError(f"nn: unknown keys {sorted(unknown)}")
     arch = raw.get("arch", SHARED_DEFAULTS["arch"])
     if arch == "mono_neuromorphic":
+        if raw.get("modality_dropout", 0.0) or raw.get("modality_dropout_end") is not None:
+            raise ValueError("nn.modality_dropout is only supported for arch='decoder'")
         params = DEFAULTS | MONO_DEFAULTS | raw
         if params["use_astrocyte"] and not params["use_neuromorphic"]:
             raise ValueError("nn.use_astrocyte requires nn.use_neuromorphic")
@@ -78,11 +81,28 @@ def nn_config(cfg: Config) -> dict:
         params = {**SHARED_DEFAULTS, **{k: v for k, v in raw.items() if k not in MONO_ONLY_DEFAULTS}}
     else:
         raise ValueError(f"nn: unknown architecture {arch!r}")
+    if not 0.0 <= params["modality_dropout"] <= 1.0:
+        raise ValueError("nn.modality_dropout must be in [0, 1]")
+    if params["modality_dropout_end"] is not None and not 0.0 <= params["modality_dropout_end"] <= 1.0:
+        raise ValueError("nn.modality_dropout_end must be in [0, 1]")
+    if not 0.0 < params["modality_dropout_decay_frac"] <= 1.0:
+        raise ValueError("nn.modality_dropout_decay_frac must be in (0, 1]")
     if any(params[key] < 1 for key in ("max_steps", "eval_every", "batch_feeds", "eval_batch_feeds")):
         raise ValueError("nn max_steps, eval_every, batch_feeds and eval_batch_feeds must be positive")
     if any(params[key] < 0 for key in ("train_files", "workers")):
         raise ValueError("nn train_files and workers must be nonnegative")
     return params
+
+
+def modality_dropout_prob(step: int, max_steps: int, start: float, end: float | None, decay_frac: float) -> float:
+    """Per-step modality dropout probability with optional linear decay over `decay_frac * max_steps`."""
+    if end is None:
+        return float(start)
+    decay_steps = max(1, int(round(max_steps * decay_frac)))
+    if decay_steps <= 1:
+        return float(end) if step >= 1 else float(start)
+    progress = min(1.0, max(0, step - 1) / (decay_steps - 1))
+    return float(start + (end - start) * progress)
 
 
 def to_device(batch: dict, device) -> dict:
@@ -302,13 +322,20 @@ def train_nn(cfg: Config) -> dict:
         total_count = sum(counts)
         optimizer.zero_grad(set_to_none=True)
         step_loss = torch.zeros((), device=device)
+        drop_prob = (
+            modality_dropout_prob(step, total, params["modality_dropout"],
+                                  params["modality_dropout_end"], params["modality_dropout_decay_frac"])
+            if not mono else 0.0
+        )
         for batch, count in zip(microbatches, counts):
             batch = to_device(batch, device)
             with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp):
-                if params["multitask"]:
-                    scores, probability_logits = model(batch, return_prob=True)
-                else:
+                if mono:
                     scores = model(batch)
+                elif params["multitask"]:
+                    scores, probability_logits = model(batch, return_prob=True, modality_dropout=drop_prob)
+                else:
+                    scores = model(batch, modality_dropout=drop_prob)
             keep = ~batch["c_pad"]
             loss = loss_fn(scores.float(), batch["target"], batch["c_pad"])
             if params["multitask"]:

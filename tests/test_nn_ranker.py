@@ -174,3 +174,49 @@ def test_nn_config_filters_and_warns_mono_only_keys_for_decoder():
         nn_config(Config({"nn": {"arch": "decoder", "use_astrocyte": True}}))
     with pytest.raises(ValueError, match="mono_neuromorphic"):
         nn_config(Config({"nn": {"arch": "decoder", "use_tabular": True}}))
+
+
+def test_modality_dropout_only_drops_non_empty_history_in_train_mode(data):
+    root, _ = data
+    block = read_feeds(sorted((root / "competition" / "val" / "impressions").glob("*")), "val")
+    empty_idx = int(np.flatnonzero(np.diff(block.h_off) == 0)[0])
+    non_empty_idx = int(np.flatnonzero(np.diff(block.h_off) > 0)[0])
+    batch = collate(block, np.array([empty_idx, non_empty_idx]))
+    tensors = {k: torch.as_tensor(v) for k, v in batch.items() if k != "rows"}
+
+    zeroed = {k: v.clone() for k, v in tensors.items()}
+    zeroed["floats"][1] = 0.0
+    zeroed["user"][1] = 0.0
+    zeroed_empty = {k: v.clone() for k, v in tensors.items()}
+    zeroed_empty["floats"][0] = 0.0
+    zeroed_empty["user"][0] = 0.0
+
+    model = NNRanker(width=32, layers=1, heads=2, dropout=0.0, modality_dropout=1.0)
+    model.train()
+    with torch.no_grad():
+        dropped = model(tensors)
+        expected_non_empty = model(zeroed, modality_dropout=0.0)
+        changed_empty = model(zeroed_empty, modality_dropout=0.0)
+    torch.testing.assert_close(dropped[1], expected_non_empty[1], atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(dropped[0], expected_non_empty[0], atol=1e-6, rtol=1e-6)
+    assert not torch.allclose(dropped[0], changed_empty[0], atol=1e-5)
+
+    model.eval()
+    with torch.no_grad():
+        eval_out = model(tensors)
+        eval_clean = model(tensors, modality_dropout=0.0)
+    torch.testing.assert_close(eval_out, eval_clean, atol=0.0, rtol=0.0)
+
+
+def test_modality_dropout_schedule_and_validation():
+    from avito_rank.training.nn import modality_dropout_prob, nn_config
+
+    assert modality_dropout_prob(1, 100, 0.25, None, 0.5) == 0.25
+    assert modality_dropout_prob(100, 100, 0.25, None, 0.5) == 0.25
+    assert modality_dropout_prob(1, 192, 0.5, 0.0, 0.5) == pytest.approx(0.5)
+    assert modality_dropout_prob(96, 192, 0.5, 0.0, 0.5) == pytest.approx(0.0)
+    assert modality_dropout_prob(192, 192, 0.5, 0.0, 0.5) == pytest.approx(0.0)
+    with pytest.raises(ValueError, match="modality_dropout"):
+        nn_config(Config({"nn": {"modality_dropout": 1.2}}))
+    with pytest.raises(ValueError, match="decoder"):
+        nn_config(Config({"nn": {"arch": "mono_neuromorphic", "modality_dropout": 0.25}}))
