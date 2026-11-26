@@ -10,6 +10,7 @@ in the frame, so the full feature frame and the matrix never coexist (peak memor
 """
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import json
 
 import numpy as np
 import polars as pl
@@ -252,8 +253,14 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean
     if is_train:
         for version in data_cfg.get("extra_feature_versions") or []:
             first = covis_train_from(version)
+            if first is None:
+                manifest_path = feature_dir(version, "train") / "_manifest.json"
+                if manifest_path.exists():
+                    manifest = json.loads(manifest_path.read_text())
+                    if manifest.get("kind") == "seq":
+                        first = manifest.get("train_from")
             if first and (not data_cfg.get("train_from") or data_cfg["train_from"] < first):
-                raise ValueError(f"{version}: co-visitation for train rows only from {first} "
+                raise ValueError(f"{version}: extra features for train rows only from {first} "
                                  f"(data.train_from={data_cfg.get('train_from')}); earlier rows are NaN")
 
     stats = None
