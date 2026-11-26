@@ -118,6 +118,19 @@ def _read_item_stats(path: Path, columns: tuple[str, ...], fingerprint: tuple[in
     return stats
 
 
+def _deduplicate_cache(cache: pl.DataFrame, folder: Path) -> pl.DataFrame:
+    """Candidate caches mirror raw feeds; the same item can be shown twice. Exact duplicate
+    rows are harmless for a key join, but rows with the same key and different features are
+    a cache bug. Returns the cache with exact duplicates collapsed."""
+    key = pl.struct("feed_id", "item_id")
+    if not cache.select(key.is_duplicated().any()).item():
+        return cache
+    deduplicated = cache.unique(subset=["feed_id", "item_id"], keep="first", maintain_order=True)
+    if cache.unique(maintain_order=True).height != deduplicated.height:
+        raise ValueError(f"{folder}: duplicate candidate keys with different features")
+    return deduplicated
+
+
 def _hybrid_features(paths: list[Path], feeds: pl.DataFrame, split: str,
                      data_cfg: dict, columns: list[str]) -> np.ndarray:
     validate_tabular_config(data_cfg, columns, split)
@@ -157,8 +170,7 @@ def _hybrid_features(paths: list[Path], feeds: pl.DataFrame, split: str,
                 available = sorted(wanted.intersection(schema))
                 parts.append(pl.read_parquet(cache_path, columns=["feed_id", "item_id", *available]))
             cache = pl.concat(parts)
-            if cache.select(pl.struct("feed_id", "item_id").is_duplicated().any()).item():
-                raise ValueError(f"{folder}: duplicate candidate keys")
+            cache = _deduplicate_cache(cache, folder)
             available = [c for c in cache.columns if c not in ("feed_id", "item_id")]
             if not available:
                 continue

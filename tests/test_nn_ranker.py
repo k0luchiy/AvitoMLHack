@@ -9,7 +9,7 @@ torch = pytest.importorskip("torch")
 
 from avito_rank.core.config import Config  # noqa: E402
 from avito_rank.loaders.embeddings import load_embeddings  # noqa: E402
-from avito_rank.nn.data import collate, read_feeds  # noqa: E402
+from avito_rank.nn.data import _deduplicate_cache, collate, read_feeds  # noqa: E402
 from avito_rank.nn.model import NNRanker  # noqa: E402
 
 N_ITEMS = 400
@@ -169,3 +169,20 @@ def test_hybrid_features_map_raw_shards_to_cache_numbers(data):
     block = read_feeds(raw, "val", data_cfg={"feature_version": "t"}, tabular_columns=["f1"])
     assert block.tabular is not None
     assert block.tabular.shape == (len(block.item_id), 1)
+
+
+def test_duplicate_cache_rows_are_collapsed_only_when_exact(tmp_path):
+    cache = pl.DataFrame({
+        "feed_id": [1, 1, 1, 2],
+        "item_id": [10, 10, 20, 30],
+        "cf_sum": [0.5, 0.5, 0.1, 0.2],
+    })
+    out = _deduplicate_cache(cache, tmp_path)
+    assert out.height == 3
+    assert out.filter(pl.col("feed_id") == 1)["item_id"].to_list() == [10, 20]
+
+    conflicting = pl.DataFrame({
+        "feed_id": [1, 1], "item_id": [10, 10], "cf_sum": [0.5, 0.7],
+    })
+    with pytest.raises(ValueError, match="different features"):
+        _deduplicate_cache(conflicting, tmp_path)
