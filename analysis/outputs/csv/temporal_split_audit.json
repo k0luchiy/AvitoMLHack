@@ -1,0 +1,117 @@
+{
+  "cutoff_msk": "2026-09-17 00:00:00 MSK",
+  "cutoff_ts": 1789592400,
+  "train_shards": 512,
+  "val_shards": 64,
+  "gbdt_train_shards": 170,
+  "timestamp_range": {
+    "train_min_ts": 1788642048,
+    "train_max_ts": 1789851648,
+    "train_min_msk": "2026-09-06 00:00:48 UTC+03:00",
+    "train_max_msk": "2026-09-20 00:00:48 UTC+03:00",
+    "val_min_ts": 1790024448,
+    "val_max_ts": 1790283648,
+    "val_min_msk": "2026-09-22 00:00:48 UTC+03:00",
+    "val_max_msk": "2026-09-25 00:00:48 UTC+03:00",
+    "strictly_before_val": true
+  },
+  "pre_split": {
+    "feeds": 2392444,
+    "zero_user_feeds": 93669,
+    "unique_users_all": 1935645,
+    "unique_users_nonzero": 1935644,
+    "history_events": 442685853,
+    "valid_emb_events": 371514074,
+    "valid_emb_share": 0.83922734707314,
+    "history_len_mean": 185.03499057867185,
+    "history_len_median": 224.0,
+    "history_len_p90": 256.0,
+    "empty_history_feeds": 26799,
+    "event_type_distribution": [
+      {
+        "event_type": 1,
+        "count": 229633347,
+        "share": 0.5187275478622535
+      },
+      {
+        "event_type": 2,
+        "count": 51502702,
+        "share": 0.1163414228193102
+      },
+      {
+        "event_type": 3,
+        "count": 47943174,
+        "share": 0.10830066891701642
+      },
+      {
+        "event_type": 4,
+        "count": 41233054,
+        "share": 0.09314292227901848
+      },
+      {
+        "event_type": 5,
+        "count": 19484222,
+        "share": 0.04401365407988315
+      },
+      {
+        "event_type": 6,
+        "count": 18167841,
+        "share": 0.04104003070547637
+      },
+      {
+        "event_type": 7,
+        "count": 16250749,
+        "share": 0.03670943828421822
+      },
+      {
+        "event_type": 8,
+        "count": 11309625,
+        "share": 0.025547744350438956
+      },
+      {
+        "event_type": 9,
+        "count": 5266171,
+        "share": 0.011895955030665956
+      },
+      {
+        "event_type": 10,
+        "count": 1894968,
+        "share": 0.004280615671718789
+      }
+    ]
+  },
+  "gbdt_train": {
+    "shards": 170,
+    "feeds": 251726,
+    "candidates": 19627168,
+    "unique_users_all": 235879,
+    "unique_users_nonzero": 235878,
+    "history_events": 46718785
+  },
+  "post_split_all_shards": {
+    "feeds": 758764,
+    "unique_users_all": 680434,
+    "unique_users_nonzero": 680433,
+    "history_events": 140900525
+  },
+  "val": {
+    "feeds": 14423,
+    "unique_users_all": 13741,
+    "unique_users_nonzero": 13740,
+    "history_events": 2499547,
+    "valid_emb_share": 0.8579474600797664
+  },
+  "user_overlap": {
+    "pre_vs_gbdt_nonzero": 57642,
+    "share_of_gbdt_nonzero": 0.24437209065703458,
+    "share_of_pre_nonzero": 0.029779236264519716,
+    "pre_vs_post_all_nonzero": 160696,
+    "share_of_post_all_nonzero": 0.23616726408037236,
+    "pre_vs_val_nonzero": 3521,
+    "share_of_val_nonzero": 0.25625909752547305
+  },
+  "stop_gate": {
+    "min_pre_split_feeds": 200000,
+    "passed": true
+  }
+}

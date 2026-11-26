@@ -23,10 +23,13 @@ N_SIM = 4
 
 class NNRanker(nn.Module):
     def __init__(self, width: int = 128, layers: int = 2, heads: int = 4, dropout: float = 0.1,
-                 candidate_attention: bool = True, multitask: bool = False):
+                 candidate_attention: bool = True, multitask: bool = False, modality_dropout: float = 0.0):
         super().__init__()
+        if not 0.0 <= modality_dropout <= 1.0:
+            raise ValueError(f"modality_dropout must be in [0, 1], got {modality_dropout}")
         self.candidate_attention = candidate_attention
         self.multitask = multitask
+        self.modality_dropout = float(modality_dropout)
         cat_dim = 16
         self.category = nn.Embedding(N_CATEGORY, cat_dim)
         self.candidate = nn.Sequential(
@@ -61,14 +64,23 @@ class NNRanker(nn.Module):
         recent = recent.masked_fill(none[:, None] | (recent < -1.5), 0.0)
         return torch.stack([to_user, best, mean, recent], dim=-1)
 
-    def forward(self, batch: dict, return_prob: bool = False):
+    def forward(self, batch: dict, return_prob: bool = False, modality_dropout: float | None = None):
         cand = F.normalize(batch["c_emb"].float(), dim=-1)
         user = F.normalize(batch["user"].float(), dim=-1)
         hist = F.normalize(batch["h_emb"].float(), dim=-1)
+        floats = batch["floats"]
+        drop_prob = self.modality_dropout if modality_dropout is None else float(modality_dropout)
+        if self.training and drop_prob > 0.0:
+            # Drop f1..f5 and user_embedding per feed only when history is non-empty, forcing history attention.
+            has_history = (~batch["h_pad"]).any(dim=1)
+            drop = (torch.rand(user.shape[0], device=user.device) < drop_prob) & has_history
+            if drop.any():
+                floats = floats.masked_fill(drop[:, None, None], 0.0)
+                user = user.masked_fill(drop[:, None], 0.0)
         sims = self.similarities(cand, user, hist, batch["h_pad"], batch["h_missing"])
 
         c_cat = self.category(batch["category"] + 128)
-        x = self.candidate(torch.cat([batch["floats"], c_cat, cand, batch["c_missing"][..., None], sims], -1))
+        x = self.candidate(torch.cat([floats, c_cat, cand, batch["c_missing"][..., None], sims], -1))
 
         h_len = hist.shape[1]
         positions = torch.arange(h_len, device=hist.device).clamp(max=MAX_HISTORY - 1)
