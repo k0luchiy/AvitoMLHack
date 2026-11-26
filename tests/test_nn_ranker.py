@@ -156,3 +156,21 @@ def test_multitask_head_returns_scores_and_probability_logits(data):
     assert scores.shape == batch["c_pad"].shape
     assert probability.shape == batch["c_pad"].shape
     assert torch.isfinite(scores).all() and torch.isfinite(probability).all()
+
+
+def test_nn_config_filters_and_warns_mono_only_keys_for_decoder():
+    from loguru import logger
+    from avito_rank.training.nn import MONO_ONLY_DEFAULTS, nn_config
+
+    messages = []
+    sink = logger.add(messages.append, level="WARNING")
+    try:
+        resolved = nn_config(Config({"nn": {"arch": "decoder", "stm_slots": 4, "ema": 0.99}}))
+    finally:
+        logger.remove(sink)
+    assert not (set(resolved) & set(MONO_ONLY_DEFAULTS))
+    assert any("stm_slots" in m and "ema" in m for m in messages)
+    with pytest.raises(ValueError, match="mono_neuromorphic"):
+        nn_config(Config({"nn": {"arch": "decoder", "use_astrocyte": True}}))
+    with pytest.raises(ValueError, match="mono_neuromorphic"):
+        nn_config(Config({"nn": {"arch": "decoder", "use_tabular": True}}))

@@ -32,14 +32,16 @@ from ..nn.model import NNRanker
 from ..nn.mono_transformer import MonoTransformerRanker
 from .runner import Runner, finish, prepare_run
 
-DEFAULTS = dict(arch="decoder", width=128, layers=2, heads=4, dropout=0.1, candidate_attention=True,
-                loss="listwise_softmax",
-                multitask=False, prob_weight=0.1,
-                lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
-                eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, device="cuda", amp=True,
-                grad_clip=1.0, train_cap_t1=None, use_neuromorphic=True, stm_slots=8, top_k_events=8,
-                soft_reset=True, use_astrocyte=False, history_sees_candidates=False, history_attention=True, use_tabular=False,
-                tabular_columns=None, attention_budget=None, numeric="ple16", ema=0.9995, betas=(0.9, 0.98))
+SHARED_DEFAULTS = dict(arch="decoder", width=128, layers=2, heads=4, dropout=0.1, candidate_attention=True,
+                       loss="listwise_softmax",
+                       multitask=False, prob_weight=0.1,
+                       lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
+                       eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, device="cuda", amp=True,
+                       grad_clip=1.0, train_cap_t1=None)
+MONO_ONLY_DEFAULTS = dict(use_neuromorphic=True, stm_slots=8, top_k_events=8, soft_reset=True, use_astrocyte=False,
+                          history_sees_candidates=False, history_attention=True, use_tabular=False,
+                          tabular_columns=None, attention_budget=None, numeric="ple16", ema=0.9995, betas=(0.9, 0.98))
+DEFAULTS = {**SHARED_DEFAULTS, **MONO_ONLY_DEFAULTS}
 MODEL_KEYS = ("width", "layers", "heads", "dropout", "candidate_attention", "multitask")
 MONO_KEYS = ("width", "layers", "heads", "dropout", "use_neuromorphic", "stm_slots", "top_k_events",
              "soft_reset", "use_astrocyte", "history_sees_candidates", "history_attention", "candidate_attention")
@@ -50,12 +52,13 @@ N_INPUTS = len(CANDIDATE) - 1 + 1 + len(HISTORY)  # candidate fields without ite
 
 
 def nn_config(cfg: Config) -> dict:
-    unknown = set(cfg.nn) - set(DEFAULTS)
+    raw = dict(cfg.nn)
+    unknown = set(raw) - set(DEFAULTS)
     if unknown:
         raise ValueError(f"nn: unknown keys {sorted(unknown)}")
-    params = {**DEFAULTS, **dict(cfg.nn)}
-    if params["arch"] == "mono_neuromorphic":
-        params = DEFAULTS | MONO_DEFAULTS | cfg.nn
+    arch = raw.get("arch", SHARED_DEFAULTS["arch"])
+    if arch == "mono_neuromorphic":
+        params = DEFAULTS | MONO_DEFAULTS | raw
         if params["use_astrocyte"] and not params["use_neuromorphic"]:
             raise ValueError("nn.use_astrocyte requires nn.use_neuromorphic")
         if params["neg_per_feed"] or params["multitask"]:
@@ -64,12 +67,17 @@ def nn_config(cfg: Config) -> dict:
             raise ValueError("nn.numeric must be 'ple16' or 'raw'")
         if not 0 <= params["ema"] < 1:
             raise ValueError("nn.ema must be in [0, 1)")
-    elif params["arch"] != "decoder":
-        raise ValueError(f"nn: unknown architecture {params['arch']!r}")
-    if params["use_astrocyte"] and params["arch"] == "decoder":
-        raise ValueError("nn.use_astrocyte requires mono_neuromorphic")
-    if params["use_tabular"] and params["arch"] == "decoder":
-        raise ValueError("nn.use_tabular requires mono_neuromorphic")
+    elif arch == "decoder":
+        if raw.get("use_astrocyte"):
+            raise ValueError("nn.use_astrocyte requires mono_neuromorphic")
+        if raw.get("use_tabular"):
+            raise ValueError("nn.use_tabular requires mono_neuromorphic")
+        ignored = sorted(set(raw) & set(MONO_ONLY_DEFAULTS))
+        if ignored:
+            logger.warning(f"nn: arch='decoder' ignores mono-only keys {ignored}")
+        params = {**SHARED_DEFAULTS, **{k: v for k, v in raw.items() if k not in MONO_ONLY_DEFAULTS}}
+    else:
+        raise ValueError(f"nn: unknown architecture {arch!r}")
     if any(params[key] < 1 for key in ("max_steps", "eval_every", "batch_feeds", "eval_batch_feeds")):
         raise ValueError("nn max_steps, eval_every, batch_feeds and eval_batch_feeds must be positive")
     if any(params[key] < 0 for key in ("train_files", "workers")):
@@ -223,7 +231,7 @@ def train_nn(cfg: Config) -> dict:
     params = nn_config(cfg)
     mono = params["arch"] == "mono_neuromorphic"
     train_cap_t1 = params["train_cap_t1"]
-    tabular_columns = ((params["tabular_columns"] or MONO_TABULAR_COLUMNS) if params["use_tabular"] else None)
+    tabular_columns = ((params["tabular_columns"] or MONO_TABULAR_COLUMNS) if mono and params["use_tabular"] else None)
     data_cfg = cfg.data.to_dict() if mono else None
     if tabular_columns:
         validate_tabular_config(data_cfg, tabular_columns)
@@ -248,7 +256,7 @@ def train_nn(cfg: Config) -> dict:
     runner = Runner(cfg, out, None, val_frame["target"].to_numpy(), val_frame["feed_id"].to_numpy(),
                     [HOOKS.build(h) for h in cfg.hooks], keep_last=mono)
 
-    budget = params["attention_budget"]
+    budget = params["attention_budget"] if mono else None
     stream = TrainFeeds(files, params["batch_feeds"], params["neg_per_feed"], seed, train_cap_t1=train_cap_t1,
                         data_cfg=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
                         full_batches_only=not mono)
