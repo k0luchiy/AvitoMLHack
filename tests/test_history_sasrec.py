@@ -132,6 +132,8 @@ def test_repeat_window_mask_and_infonce_false_negative_masking():
     assert stats["queries"] == 2
     assert ring.size > 0
     loss.backward()
+    # False-negative masking must not poison the learned temperature or any other gradient.
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
 
 
 def test_pre_split_stream_train_export_and_tabular_guard(tmp_path, monkeypatch):

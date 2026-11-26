@@ -176,7 +176,9 @@ def compute_all_position_infonce(
             neg_logit = qv @ neg_vecs.T
             # False-negative mask: never penalize true target item appearing in negative bank.
             false_neg = (qid[:, None] > 0) & (qid[:, None] == neg_ids[None, :])
-            neg_logit = neg_logit.masked_fill(false_neg, float("-inf"))
+            # A finite floor, not -inf: -inf * scale in the backward pass gives 0 * inf = NaN
+            # for the learned temperature and poisons every parameter after the first step.
+            neg_logit = neg_logit.masked_fill(false_neg, -1e9)
             logits = torch.cat([pos_logit, neg_logit], dim=1) * scale
         else:
             logits = pos_logit * scale
