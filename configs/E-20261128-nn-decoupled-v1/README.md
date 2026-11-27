@@ -26,7 +26,7 @@ H-077 — ортогональный 3-стадийный `DecoupledTransformerR
 - `nn.arch="decoupled"`, `width=192`, `heads=6`, `enc_layers=2`, `cross_layers=2`, `set_layers=2`;
 - `SoftPairPooling` (`pair_metrics=4`, `pair_proj_dim=48`, `pair_gates=4`);
 - те же `tabular` (`log1p`, `collab_row_dropout=0.2`) и `use_numeric_ple=True` (`PLE-16` + 10-scalar skip);
-- `lr=5e-4`, `weight_decay=0.05`, `warmup=2000`, `EMA=0.9995`, `attention_budget=1_000_000`, 300k шагов.
+- `lr=5e-4`, `weight_decay=0.05`, `warmup=2000`, `EMA=0.9995`, `attention_budget=2_000_000`, 300k шагов (batch 32).
 
 ## Критерий успеха
 

@@ -19,7 +19,7 @@ delta_ci95: null
 H-078 (Gate 1): базовая абляция `SoloTransformerRanker` (`arch="solo_transformer"`,
 `UserCandFusion`, `DynamicIntentRouter` K=12, `EventConditionedCrossLayer`, `DualScaleSetLayer` +
 `SetNorm`, disentangled `AgingAwareTabularEncoder` + `coverage_gate`) на окне `17–19.09`
-за 100k шагов с `listwise_softmax` и `hybrid_hstu=False`.
+за 200k шагов с `listwise_softmax` и `hybrid_hstu=False`.
 
 ## Что меняется
 
@@ -31,7 +31,7 @@ H-078 (Gate 1): базовая абляция `SoloTransformerRanker` (`arch="so
 
 ## Критерий успеха
 
-- Превзойти `FeedGraph 100k` (`0.37867`) и выйти в ориентир `≥ 0.382` за 100k шагов без просадки на `history=0`;
+- Превзойти `FeedGraph 100k` (`0.37867`) и выйти в ориентир `≥ 0.382` за 200k шагов без просадки на `history=0`;
 - улучшение на срезах `history=0` и `101-300`.
 
 ## Результаты
