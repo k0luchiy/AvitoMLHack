@@ -5,7 +5,7 @@ status: done            # draft | running | done | failed | abandoned
 owner: antigravity
 created: 2026-11-26
 baseline: E-20261114-lgb-covis
-decision: rejected           # accepted | rejected | inconclusive
+decision: inconclusive           # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
 val_ndcg: 0.37579        # written by tools/train.py
 delta: -0.00132              # written by tools/train.py (vs baseline)
@@ -65,9 +65,10 @@ _Обновлено автоматически: 2026-11-27T04:41:35, commit `unk
 
 При этом сам `HistorySASRec` zero-shot лучше простых косинусов: V100 10k — **0.34854**
 против `cos_max_history` 0.34228 (+0.0063); CPU 10k — 0.34773. То есть энкодер учится,
-но его фичи не конвертируются в GBDT-прирост на 170 шардах. Решение — `rejected` для
-этого набора `seq_sasrec_v1` (CPU-модель, `max_len=128`, 10k шагов).
+но его фичи не конвертируются в GBDT-прирост на 170 шардах. Это отрицательный результат
+для **конкретного набора** `seq_sasrec_v1` (CPU, `max_len=128`, 10k), а не приговор
+архитектуре: A100 20k дал уже **0.35094**, и кривая росла.
 
-Следующий шаг — не подбирать пороги на val, а проверить более сильный энкодер:
-на A100 поставлен `sasrec-a100-20k` (`max_len=256`, 20k шагов), после него — новый
-экспорт и отдельный GBDT-гейт.
+Поэтому решение — `inconclusive`, H-072 остаётся в работе. Следующий гейт — экспорт
+`seq_sasrec_v1_a100` из 20k-модели (и 40k, когда досчитается) и новый GBDT-эксперимент;
+на этом же val пороги не подбираем.

@@ -5,7 +5,7 @@ status: done            # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-25
 baseline: E-20261125-mono-raw
-decision: rejected           # accepted | rejected | inconclusive
+decision: inconclusive           # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
 val_ndcg: 0.36302        # written by tools/train.py
 delta: -0.00042          # written by tools/train.py (vs baseline)
@@ -51,6 +51,6 @@ _Обновлено автоматически: 2026-11-27T10:33:30, commit `unk
 
 ## Выводы и решение
 
-Гейт H-058 **провален**. Solo **0.36302**, Δ к raw **−0.00042** [−0.00085, +0.00007];
+5k-результат **бюджетно ограничен**: лучший шаг — последний (5000). Solo **0.36302**, Δ к raw **−0.00042** [−0.00085, +0.00007];
 STM-память не даёт выигрыша. Фиксированная смесь 0.8×`blend-top3` + 0.2×mono — **0.37805**,
-Δ **−0.00150** [−0.00240, −0.00066]. `rejected`.
+Δ **−0.00150** [−0.00240, −0.00066]. `inconclusive`; запущен 10k-контроль.

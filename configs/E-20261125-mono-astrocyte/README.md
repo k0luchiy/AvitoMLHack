@@ -5,7 +5,7 @@ status: done            # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-25
 baseline: E-20261125-mono-stm
-decision: rejected           # accepted | rejected | inconclusive
+decision: inconclusive           # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
 val_ndcg: 0.36316        # written by tools/train.py
 delta: 0.00014           # written by tools/train.py (vs baseline)
@@ -51,11 +51,11 @@ _Обновлено автоматически: 2026-11-27T13:02:16, commit `unk
 
 ## Выводы и решение
 
-Гейт H-058 **провален**. Solo **0.36316**, Δ к STM **+0.00014**
+5k-результат **бюджетно ограничен**: лучший шаг — последний (5000). Solo **0.36316**, Δ к STM **+0.00014**
 [−0.00024, +0.00050] — астроцитарная модуляция не даёт значимого выигрыша.
 Фиксированная смесь 0.8×`blend-top3` + 0.2×mono — **0.37790**, Δ **−0.00164**
-[−0.00256, −0.00077]. `rejected`.
+[−0.00256, −0.00077]. `inconclusive`; запущен 10k-контроль.
 
-Серия mono (raw/STM/astrocyte) закрыта: solo ~0.363 < 0.375, смесь с сильнейшим
-GBDT-блендом ухудшает NDCG. Возвращаться к neuromorphic-ветке имеет смысл только
-с принципиально другим входом/архитектурой, а не с этой серией.
+5k-серия не закрывает H-058: все три модели лучшие на последнем шаге. Запущены
+`E-20261127-mono-stm-10k` и `E-20261127-mono-astrocyte-10k`; сравнение астроцита
+с контролем будет честным только на одном бюджете.
