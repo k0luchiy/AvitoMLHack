@@ -1,15 +1,15 @@
 ---
 id: E-20261125-mono-astrocyte
 hypothesis: H-058     # from HYPOTHESES.md
-status: draft            # draft | running | done | failed | abandoned
+status: done            # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-11-25
 baseline: E-20261125-mono-stm
-decision: null           # accepted | rejected | inconclusive
+decision: rejected           # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.36316        # written by tools/train.py
+delta: 0.00014           # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00024, 0.0005] # written by tools/train.py
 ---
 
 # E-20261125-mono-astrocyte
@@ -29,9 +29,33 @@ delta_ci95: null         # written by tools/train.py
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-27T13:02:16, commit `unknown`, артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261125-mono-astrocyte`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.36316** |
+| val NDCG@10 | 0.23399 |
+| val NDCG@30 | 0.30304 |
+| лучший шаг | 5000 |
+| train: лент / строк | 79,896 / 6,282,067 |
+| признаков | 12 |
+| время обучения, с | 8842 |
+| Δ к `E-20261125-mono-stm` (95% CI) | +0.00014 [-0.00024, +0.00050] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5681 (2693), recall@30 1.000, miss@30 0, 21-50: 0.3987 (3286), recall@30 0.957, miss@30 189, 51-100: 0.3195 (3138), recall@30 0.669, miss@30 1551, 101-300: 0.2630 (5306), recall@30 0.362, miss@30 6551
+- history: 0: 0.3589 (194), recall@30 0.701, miss@30 76, 1-63: 0.3724 (1760), recall@30 0.707, miss@30 753, 64-255: 0.3675 (8293), recall@30 0.683, miss@30 4911, 256: 0.3508 (4176), recall@30 0.674, miss@30 2551
+- n_pos_bin: 1: 0.3586 (10742), recall@30 0.724, miss@30 2960, 2: 0.3583 (2217), recall@30 0.615, miss@30 1709, 3: 0.3702 (726), recall@30 0.518, miss@30 1050, 4+: 0.4369 (738), recall@30 0.462, miss@30 2572
 <!-- results:end -->
 
 ## Выводы и решение
 
-Что узнали, принимаем ли изменение, что делать дальше.
+Гейт H-058 **провален**. Solo **0.36316**, Δ к STM **+0.00014**
+[−0.00024, +0.00050] — астроцитарная модуляция не даёт значимого выигрыша.
+Фиксированная смесь 0.8×`blend-top3` + 0.2×mono — **0.37790**, Δ **−0.00164**
+[−0.00256, −0.00077]. `rejected`.
+
+Серия mono (raw/STM/astrocyte) закрыта: solo ~0.363 < 0.375, смесь с сильнейшим
+GBDT-блендом ухудшает NDCG. Возвращаться к neuromorphic-ветке имеет смысл только
+с принципиально другим входом/архитектурой, а не с этой серией.
