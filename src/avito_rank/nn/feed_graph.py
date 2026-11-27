@@ -1,85 +1,130 @@
-"""Heterogeneous feed graph ranker (GNN-2).
+"""Heterogeneous feed graph ranker (GNN-2 / v2+).
 
 One graph per feed: a user node, up to 256 history nodes, up to 300 candidate nodes and
 one node per category present in the feed. Edges are typed by node types
 (U/H -> U/H, C -> everything, Cat -> H/C/Cat); attention logits get a learned edge bias
-from cos(node_i, node_j) and same-category. Everything is inductive: nodes are built from
-content vectors and categorical codes, never from item/user IDs.
+from cos(node_i, node_j), same-category and history recency. Everything is inductive:
+nodes are built from content vectors and categorical codes, never from item/user IDs.
 """
+import math
+
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .components import (
+    N_CATEGORIES,
+    N_NUMERIC_FEATURES,
+    N_SKIP_SCALARS,
+    PiecewiseLinearEncoder,
+    RMSNorm,
+    SwiGLU,
+    TabularEncoder,
+    compute_feed_numeric_features,
+    init_token_scales,
+    normalize_feed_vectors,
+    normalize_pointwise_mode,
+)
 from .data import FLOATS, MAX_HISTORY
 from .model import N_CATEGORY, N_SOURCE, N_TYPE
 
 USER, HISTORY, CANDIDATE, CATEGORY = 0, 1, 2, 3
 N_TYPES = 4
-N_CATEGORIES = 54  # category ids 0..53
-
-
-class TabularEncoder(nn.Module):
-    """Signed log1p + explicit missing mask + 2-layer MLP for heavy-tailed tabular features.
-
-    The branch is zero-initialised at the output, so a v2 model starts from the same
-    predictions as the content-only graph and learns how much table signal to add.
-    """
-
-    def __init__(self, features: int, width: int):
-        super().__init__()
-        self.input = nn.Sequential(nn.Linear(features * 2, width), nn.LayerNorm(width), nn.GELU())
-        self.output = nn.Linear(width, width)
-        nn.init.zeros_(self.output.weight)
-        nn.init.zeros_(self.output.bias)
-
-    def forward(self, values: torch.Tensor) -> torch.Tensor:
-        missing = ~torch.isfinite(values)
-        values = torch.nan_to_num(values, nan=0.0, posinf=0.0, neginf=0.0)
-        values = values.sign() * torch.log1p(values.abs())
-        return self.output(self.input(torch.cat([values, missing.float()], dim=-1)))
+_normalize_pointwise_mode = normalize_pointwise_mode
 
 
 class GraphLayer(nn.Module):
-    """Typed attention with a cos/same-category bias added to the logits."""
+    """Typed attention with cos / same-category / recency edge bias."""
 
-    def __init__(self, width: int, heads: int, dropout: float = 0.1, pointwise: bool = False):
+    def __init__(self, width: int, heads: int, dropout: float = 0.1, pointwise=False,
+                 typed_edge_bias: bool = False, modern_block: bool = False):
         super().__init__()
         if width % heads:
             raise ValueError("width must be divisible by heads")
         self.width, self.heads = width, heads
-        self.pointwise = pointwise
+        self.head_dim = width // heads
+        self.pointwise_mode = normalize_pointwise_mode(pointwise)
+        self.typed_edge_bias = typed_edge_bias
+        self.modern_block = modern_block
+
         self.qkv = nn.Linear(width, 3 * width)
         self.out = nn.Linear(width, width)
-        self.norm1 = nn.LayerNorm(width)
-        self.norm2 = nn.LayerNorm(width)
-        self.ff = nn.Sequential(nn.Linear(width, 2 * width), nn.GELU(),
-                                nn.Dropout(dropout), nn.Linear(2 * width, width))
         self.dropout = nn.Dropout(dropout)
-        self.bias_cos = nn.Parameter(torch.zeros(heads))
-        self.bias_cat = nn.Parameter(torch.zeros(heads))
+
+        if modern_block:
+            self.norm1 = RMSNorm(width)
+            self.norm2 = RMSNorm(width)
+            self.q_norm = RMSNorm(self.head_dim)
+            self.k_norm = RMSNorm(self.head_dim)
+            self.ff = SwiGLU(width, dropout)
+        else:
+            self.norm1 = nn.LayerNorm(width)
+            self.norm2 = nn.LayerNorm(width)
+            self.q_norm = None
+            self.k_norm = None
+            self.ff = nn.Sequential(nn.Linear(width, 2 * width), nn.GELU(),
+                                    nn.Dropout(dropout), nn.Linear(2 * width, width))
+
+        if typed_edge_bias:
+            self.bias_cos = nn.Parameter(torch.zeros(N_TYPES * N_TYPES, heads))
+            self.bias_cat = nn.Parameter(torch.zeros(N_TYPES * N_TYPES, heads))
+            self.bias_recency = nn.Parameter(torch.zeros(heads))
+        else:
+            self.bias_cos = nn.Parameter(torch.zeros(heads))
+            self.bias_cat = nn.Parameter(torch.zeros(heads))
+            self.bias_recency = None
+
+    def _edge_bias(self, cos: torch.Tensor, same: torch.Tensor,
+                   pair_type: torch.Tensor | None, recency_ch: torch.Tensor | None) -> torch.Tensor:
+        if self.typed_edge_bias:
+            w_cos = self.bias_cos[pair_type].permute(0, 3, 1, 2)
+            w_cat = self.bias_cat[pair_type].permute(0, 3, 1, 2)
+            bias = w_cos * cos[:, None] + w_cat * same[:, None]
+            if recency_ch is not None:
+                bias = bias + self.bias_recency[None, :, None, None] * recency_ch[:, None]
+            return bias
+        return (self.bias_cos[None, :, None, None] * cos[:, None]
+                + self.bias_cat[None, :, None, None] * same[:, None])
 
     def forward(self, x: torch.Tensor, cos: torch.Tensor, same: torch.Tensor,
-                allowed: torch.Tensor, padding: torch.Tensor) -> torch.Tensor:
+                pair_type: torch.Tensor | None, recency_ch: torch.Tensor | None,
+                mask: torch.Tensor) -> torch.Tensor:
         b, length, width = x.shape
-        head = width // self.heads
         h = self.norm1(x)
         q, k, v = self.qkv(h).chunk(3, dim=-1)
-        q = q.view(b, length, self.heads, head).transpose(1, 2)
-        k = k.view(b, length, self.heads, head).transpose(1, 2)
-        v = v.view(b, length, self.heads, head).transpose(1, 2)
-        scores = q @ k.transpose(-1, -2) / head ** 0.5
-        bias = (self.bias_cos[None, :, None, None] * cos[:, None]
-                + self.bias_cat[None, :, None, None] * same[:, None])
-        scores = scores + bias
-        mask = (~allowed)[:, None, :, :] | padding[:, None, None, :]
-        scores = scores.masked_fill(mask, -1e9)
-        if self.pointwise:
-            weights = F.silu(scores)
-            weights = weights / weights.sum(-1, keepdim=True).clamp_min(1e-6)
+        q = q.view(b, length, self.heads, self.head_dim)
+        k = k.view(b, length, self.heads, self.head_dim)
+        v = v.view(b, length, self.heads, self.head_dim).transpose(1, 2)
+        if self.q_norm is not None:
+            q = self.q_norm(q)
+            k = self.k_norm(k)
+        q = q.transpose(1, 2)
+        k = k.transpose(1, 2)
+
+        bias = self._edge_bias(cos, same, pair_type, recency_ch)
+
+        if self.pointwise_mode == "softmax":
+            all_masked = mask.all(dim=-1, keepdim=True)
+            attn_mask = bias.to(q.dtype).masked_fill(mask & ~all_masked, float("-inf"))
+            message = F.scaled_dot_product_attention(
+                q, k, v, attn_mask=attn_mask,
+                dropout_p=self.dropout.p if self.training else 0.0,
+            )
         else:
-            weights = F.softmax(scores, dim=-1)
-        weights = self.dropout(weights)
-        message = (weights @ v).transpose(1, 2).reshape(b, length, width)
+            scores = (q @ k.transpose(-1, -2)) / math.sqrt(self.head_dim) + bias.to(q.dtype)
+            # Zero masked entries BEFORE activation so silu/softplus never sees -inf.
+            safe_scores = scores.masked_fill(mask, 0.0)
+            if self.pointwise_mode == "hstu":
+                weights = F.silu(safe_scores).masked_fill(mask, 0.0)
+                valid_count = (~mask).sum(-1, keepdim=True).clamp_min(1).to(weights.dtype)
+                weights = weights / valid_count
+            else:  # softplus
+                weights = F.softplus(safe_scores).masked_fill(mask, 0.0)
+                weights = weights / weights.sum(-1, keepdim=True).clamp_min(1e-6)
+            weights = self.dropout(weights)
+            message = weights @ v
+
+        message = message.transpose(1, 2).contiguous().view(b, length, width)
         x = x + self.dropout(self.out(message))
         x = x + self.dropout(self.ff(self.norm2(x)))
         return x
@@ -87,13 +132,25 @@ class GraphLayer(nn.Module):
 
 class FeedGraphRanker(nn.Module):
     def __init__(self, width: int = 128, layers: int = 3, heads: int = 4, dropout: float = 0.1,
-                 pointwise: bool = False, candidate_attention: bool = True,
-                 tabular_features: int = 0, tabular_norm: str = "none"):
+                 pointwise=False, candidate_attention: bool = True,
+                 tabular_features: int = 0, tabular_norm: str = "none",
+                 typed_edge_bias: bool = False, modern_block: bool = False,
+                 fix_init: bool = False, collab_row_dropout: float = 0.0,
+                 use_numeric_ple: bool = False, numeric_bins=None):
         super().__init__()
         if tabular_norm not in ("none", "log1p"):
             raise ValueError("tabular_norm must be 'none' or 'log1p'")
-        self.item = nn.Linear(128, width)
-        self.user = nn.Linear(128, width)
+        if not 0.0 <= float(collab_row_dropout) <= 1.0:
+            raise ValueError(f"collab_row_dropout must be in [0, 1], got {collab_row_dropout}")
+        normalize_pointwise_mode(pointwise)
+        self.width = width
+        self.candidate_attention = candidate_attention
+        self.tabular_norm = tabular_norm
+        self.typed_edge_bias = typed_edge_bias
+        self.use_numeric_ple = use_numeric_ple
+
+        self.item = nn.Linear(128, width, bias=not fix_init)
+        self.user = nn.Linear(128, width, bias=not fix_init)
         self.category = nn.Embedding(N_CATEGORY, width)
         self.event_type = nn.Embedding(N_TYPE, width)
         self.event_source = nn.Embedding(N_SOURCE, width)
@@ -104,52 +161,85 @@ class FeedGraphRanker(nn.Module):
         self.history_length = nn.Embedding(MAX_HISTORY + 1, width)
         self.missing = nn.Embedding(2, width)
         self.floats = nn.Linear(len(FLOATS), width)
-        self.tabular_norm = tabular_norm
+
+        if use_numeric_ple:
+            self.numeric = PiecewiseLinearEncoder(N_NUMERIC_FEATURES, width, bins=numeric_bins)
+        else:
+            self.numeric = None
+
         if tabular_features:
-            self.tabular = (nn.Linear(tabular_features, width) if tabular_norm == "none"
-                            else TabularEncoder(tabular_features, width))
+            self.tabular = (
+                nn.Linear(tabular_features, width) if tabular_norm == "none"
+                else TabularEncoder(tabular_features, width, row_dropout=collab_row_dropout)
+            )
         else:
             self.tabular = None
+
         self.layers = nn.ModuleList(
-            GraphLayer(width, heads, dropout, pointwise) for _ in range(layers))
-        self.norm = nn.LayerNorm(width)
-        self.score = nn.Sequential(nn.Linear(width, width), nn.GELU(), nn.Linear(width, 1))
-        self.candidate_attention = candidate_attention
+            GraphLayer(width, heads, dropout, pointwise,
+                       typed_edge_bias=typed_edge_bias, modern_block=modern_block)
+            for _ in range(layers)
+        )
+        self.norm = RMSNorm(width) if modern_block else nn.LayerNorm(width)
+        score_in = width + (N_SKIP_SCALARS if use_numeric_ple else 0)
+        self.score = nn.Sequential(nn.Linear(score_in, width), nn.GELU(), nn.Linear(width, 1))
+
+        if fix_init:
+            init_token_scales(
+                self.item, self.user,
+                (self.category, self.event_type, self.event_source, self.recency,
+                 self.type_emb, self.cat_token, self.feed_length, self.history_length,
+                 self.missing),
+            )
 
     @staticmethod
     def _one_hot(category: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
-        hot = F.one_hot(category.clamp(0, N_CATEGORIES - 1), N_CATEGORIES).float()
-        return hot * valid[..., None].float()
+        valid_cat = valid & (category >= 0) & (category < N_CATEGORIES)
+        hot = F.one_hot(category.clamp(0, N_CATEGORIES - 1).long(), N_CATEGORIES).float()
+        return hot * valid_cat[..., None].float()
 
     def forward(self, batch: dict) -> torch.Tensor:
         c_pad, h_pad = batch["c_pad"], batch["h_pad"]
         b, c_len = c_pad.shape
         h_len = h_pad.shape[1]
-        c_emb = F.normalize(torch.nan_to_num(batch["c_emb"].float()), dim=-1)
-        c_emb = c_emb.masked_fill(batch["c_missing"].bool()[..., None], 0.0)
-        h_emb = F.normalize(torch.nan_to_num(batch["h_emb"].float()), dim=-1)
-        h_emb = h_emb.masked_fill((batch["h_missing"].bool() | h_pad)[..., None], 0.0)
-        user = F.normalize(torch.nan_to_num(batch["user"].float()), dim=-1)
+        device = c_pad.device
+
+        c_emb, h_emb, user = normalize_feed_vectors(batch)
 
         c_count = (~c_pad).sum(1).clamp(max=300)
         h_count = (~h_pad).sum(1).clamp(max=MAX_HISTORY)
-        c_tokens = (self.item(c_emb) + self.category((batch["category"] + 128).clamp(0, N_CATEGORY - 1))
-                    + self.missing(batch["c_missing"].long().clamp(0, 1))
-                    + self.floats(torch.nan_to_num(batch["floats"].float()))
-                    + self.feed_length(c_count)[:, None])
+        c_tokens = (
+            self.item(c_emb)
+            + self.category((batch["category"] + 128).clamp(0, N_CATEGORY - 1))
+            + self.missing(batch["c_missing"].long().clamp(0, 1))
+            + self.floats(torch.nan_to_num(batch["floats"].float(), nan=0.0, posinf=0.0, neginf=0.0))
+            + self.feed_length(c_count)[:, None]
+        )
+        skip_scalars = None
+        if self.numeric is not None:
+            numeric, skip_scalars = compute_feed_numeric_features(batch, c_emb, user, h_emb)
+            c_tokens = c_tokens + self.numeric(numeric)
+
         if self.tabular is not None:
             tabular = batch["tabular"].float()
             if self.tabular_norm == "log1p":
                 c_tokens = c_tokens + self.tabular(tabular)
             else:
-                c_tokens = c_tokens + self.tabular(torch.nan_to_num(tabular, nan=0.0, posinf=0.0, neginf=0.0))
+                c_tokens = c_tokens + self.tabular(
+                    torch.nan_to_num(tabular, nan=0.0, posinf=0.0, neginf=0.0)
+                )
+
         positions = ((~h_pad).cumsum(1) - 1).clamp(0, MAX_HISTORY - 1)
-        h_tokens = (self.item(h_emb) + self.category((batch["h_category"] + 128).clamp(0, N_CATEGORY - 1))
-                    + self.event_type(batch["h_type"].clamp(0, N_TYPE - 1))
-                    + self.event_source(batch["h_source"].clamp(0, N_SOURCE - 1))
-                    + self.recency(positions) + self.missing(batch["h_missing"].long().clamp(0, 1)))
+        h_tokens = (
+            self.item(h_emb)
+            + self.category((batch["h_category"] + 128).clamp(0, N_CATEGORY - 1))
+            + self.event_type(batch["h_type"].clamp(0, N_TYPE - 1))
+            + self.event_source(batch["h_source"].clamp(0, N_SOURCE - 1))
+            + self.recency(positions)
+            + self.missing(batch["h_missing"].long().clamp(0, 1))
+        )
         u_token = self.user(user)[:, None] + self.history_length(h_count)[:, None]
-        cats = torch.arange(N_CATEGORIES, device=c_pad.device)
+        cats = torch.arange(N_CATEGORIES, device=device)
         cat_tokens = self.cat_token(cats)[None].expand(b, -1, -1)
 
         c_valid = ~c_pad
@@ -161,39 +251,58 @@ class FeedGraphRanker(nn.Module):
 
         x = torch.cat([u_token, h_tokens, c_tokens, cat_tokens], dim=1)
         node_type = torch.cat([
-            torch.zeros(b, 1, dtype=torch.long, device=c_pad.device),
-            torch.ones(b, h_len, dtype=torch.long, device=c_pad.device),
-            torch.full((b, c_len), CANDIDATE, dtype=torch.long, device=c_pad.device),
-            torch.full((b, N_CATEGORIES), CATEGORY, dtype=torch.long, device=c_pad.device),
+            torch.zeros(b, 1, dtype=torch.long, device=device),
+            torch.ones(b, h_len, dtype=torch.long, device=device),
+            torch.full((b, c_len), CANDIDATE, dtype=torch.long, device=device),
+            torch.full((b, N_CATEGORIES), CATEGORY, dtype=torch.long, device=device),
         ], dim=1)
         node_mask = torch.cat([
-            torch.ones(b, 1, dtype=torch.bool, device=c_pad.device), h_valid, c_valid, cat_present
+            torch.ones(b, 1, dtype=torch.bool, device=device), h_valid, c_valid, cat_present
         ], dim=1)
         x = x + self.type_emb(node_type)
 
-        emb = torch.cat([user[:, None], h_emb, c_emb,
-                         torch.zeros(b, N_CATEGORIES, 128, device=c_pad.device)], dim=1)
-        one_hot = torch.cat([torch.zeros(b, 1, N_CATEGORIES, device=c_pad.device), h_hot, c_hot,
-                             cat_hot], dim=1)
-        cos = emb @ emb.transpose(-1, -2)
-        same = one_hot @ one_hot.transpose(-1, -2)
+        with torch.autocast(device_type=device.type, enabled=False):
+            emb = torch.cat([
+                user[:, None], h_emb, c_emb,
+                torch.zeros(b, N_CATEGORIES, 128, device=device),
+            ], dim=1)
+            one_hot = torch.cat([
+                torch.zeros(b, 1, N_CATEGORIES, device=device), h_hot, c_hot, cat_hot,
+            ], dim=1)
+            cos = emb @ emb.transpose(-1, -2)
+            same = one_hot @ one_hot.transpose(-1, -2)
 
         rule = torch.tensor([
             [True, True, False, False],
             [True, True, False, False],
             [True, True, True, True],
             [False, True, True, True],
-        ], device=c_pad.device)
+        ], device=device)
         allowed = rule[node_type[:, :, None], node_type[:, None, :]]
-        eye = torch.eye(allowed.shape[1], dtype=torch.bool, device=c_pad.device)
+        eye = torch.eye(allowed.shape[1], dtype=torch.bool, device=device)
         allowed = allowed | eye
         if not self.candidate_attention:
             is_c = node_type == CANDIDATE
             allowed = allowed & ~(is_c[:, :, None] & is_c[:, None, :] & ~eye)
 
         padding = ~node_mask
+        mask = (~allowed)[:, None, :, :] | padding[:, None, None, :]
+        # Padded queries attend only to the always-present USER node (index 0) -> zero NaN risk.
+        mask = mask.masked_fill(padding[:, None, :, None], True)
+        mask[:, :, :, 0] = torch.where(padding[:, None, :], False, mask[:, :, :, 0])
+
+        pair_type = (node_type[:, :, None] * N_TYPES + node_type[:, None, :]) if self.typed_edge_bias else None
+        if self.typed_edge_bias and h_len > 0:
+            recency_ch = cos.new_zeros(cos.shape)
+            rec_norm = (torch.log1p(positions.float()) / math.log(MAX_HISTORY + 1)).masked_fill(h_pad, 0.0)
+            recency_ch[:, 1 + h_len:1 + h_len + c_len, 1:1 + h_len] = rec_norm[:, None, :].expand(-1, c_len, -1)
+        else:
+            recency_ch = None
+
         for layer in self.layers:
-            x = layer(x, cos, same, allowed, padding)
+            x = layer(x, cos, same, pair_type, recency_ch, mask)
         x = self.norm(x)
         candidates = x[:, 1 + h_len:1 + h_len + c_len]
+        if skip_scalars is not None:
+            candidates = torch.cat([candidates, skip_scalars.to(candidates.dtype)], dim=-1)
         return self.score(candidates).squeeze(-1)

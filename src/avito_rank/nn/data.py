@@ -14,7 +14,7 @@ import polars as pl
 from ..loaders.embeddings import load_embeddings
 from ..core.paths import feature_dir
 from ..features.covis import covis_train_from
-from ..features.gd1 import gd1_train_from
+from ..features.gd1 import COLUMNS as GD1_COLUMNS, gd1_train_from
 from ..features.item_stats import item_stats_path
 from ..features.tabular import _date_filter
 from ..loaders.reader import impression_files
@@ -35,7 +35,7 @@ V1_COLUMNS = frozenset((
     *(f"h_cnt_t{i}" for i in range(1, 11)), *(f"h_max_t{i}" for i in range(1, 11)),
     *(f"h_max_s{i}" for i in range(6)), "h_n06", "h_n08", "h_n09",
 ))
-SAFE_TABULAR_COLUMNS = V1_COLUMNS | frozenset(COLLAB_COLUMNS) | frozenset(FLOATS)
+SAFE_TABULAR_COLUMNS = V1_COLUMNS | frozenset(COLLAB_COLUMNS) | frozenset(GD1_COLUMNS) | frozenset(FLOATS)
 
 
 @dataclass
@@ -148,9 +148,13 @@ def _hybrid_features(paths: list[Path], feeds: pl.DataFrame, split: str,
     shard_index = {str(Path(p).resolve()): i for i, p in enumerate(impression_files(split))}
     if cached_columns:
         for version, is_extra in folders:
-            # Co-visitation columns must come from the very version whose manifest was checked.
+            # Co-visitation and gd1 columns must come from versions whose train manifests were checked.
             is_covis = is_extra and bool(covis_train_from(version))
-            wanted = {c for c in cached_columns if c.startswith("cf_") == is_covis}
+            is_gd1 = is_extra and bool(gd1_train_from(version))
+            wanted = {
+                c for c in cached_columns
+                if (c.startswith("cf_") == is_covis) and (c.startswith("gd1_") == is_gd1)
+            }
             if not wanted:
                 continue
             folder = feature_dir(version, split)

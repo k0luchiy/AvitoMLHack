@@ -2,10 +2,19 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from avito_rank.losses import ListMLE, ListwiseSoftmax, MaskedBCE  # noqa: E402
+from avito_rank.losses import (  # noqa: E402
+    HybridListwiseLambdaNDCG,
+    LambdaNDCGLoss,
+    ListMLE,
+    ListwiseSoftmax,
+    MaskedBCE,
+)
 
 
-@pytest.mark.parametrize("loss_cls", [ListMLE, ListwiseSoftmax, MaskedBCE])
+@pytest.mark.parametrize(
+    "loss_cls",
+    [ListMLE, ListwiseSoftmax, MaskedBCE, LambdaNDCGLoss, HybridListwiseLambdaNDCG],
+)
 def test_loss_prefers_correct_order_and_ignores_padding(loss_cls):
     targets = torch.tensor([[1.0, 0.0, 0.0, 0.0]])
     padding = torch.tensor([[False, False, False, True]])
