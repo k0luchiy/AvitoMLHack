@@ -531,13 +531,11 @@ class SoloTransformerRanker(nn.Module):
         if self.training and modality_dropout > 0.0:
             drop_mod = (torch.rand(b, device=device) < modality_dropout) & (h_count > 0)
             if drop_mod.any():
+                # Zero the normalized user vector itself: the local `user` is what every
+                # downstream branch reads (u_token, m_emb, fusion, cos_cu, numeric features).
                 user = user.masked_fill(drop_mod[:, None], 0.0)
                 floats = floats.masked_fill(drop_mod[:, None, None], 0.0)
-                aug_batch = {
-                    **aug_batch,
-                    "floats": floats,
-                    "user": batch["user"].masked_fill(drop_mod[:, None], 0),
-                }
+                aug_batch = {**aug_batch, "floats": floats, "user": user}
 
         # --- Stage 1: HistoryEncoder([U | H]) + DynamicIntentRouter ---
         positions = (h_valid.cumsum(1) - 1).clamp(0, MAX_HISTORY - 1)

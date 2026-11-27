@@ -76,6 +76,23 @@ def test_solo_output_contract():
     assert torch.isfinite(logits_t).all() and torch.isfinite(content_t).all()
 
 
+def test_solo_modality_dropout_zeros_user_and_floats():
+    torch.manual_seed(11)
+    batch = make_batch(b=2, c=5, h=6)
+    model = SoloTransformerRanker(
+        width=16, heads=2, dropout=0.0, enc_layers=1, cross_layers=1, set_layers=1,
+        num_intents=4, pair_metrics=2, pair_proj_dim=8, pair_gates=2, tabular_columns=None,
+        empty_hist_prob=0.0, hist_event_dropout=0.0,
+    )
+    model.train()
+    zeroed = {**batch, "user": torch.zeros_like(batch["user"]),
+              "floats": torch.zeros_like(batch["floats"])}
+    with torch.no_grad():
+        dropped = model(batch, modality_dropout=1.0)
+        expected = model(zeroed, modality_dropout=0.0)
+    torch.testing.assert_close(dropped, expected, rtol=1e-5, atol=1e-5)
+
+
 def test_solo_history_zero_no_collapse_and_user_sensitivity():
     torch.manual_seed(7)
     model = SoloTransformerRanker(
