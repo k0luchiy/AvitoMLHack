@@ -28,8 +28,8 @@ nn = dict(
     backbone_lr_mult=0.2,
     aux_content_weight=0.2,
     modality_dropout=0.0,
-    max_steps=250000,
-    eval_every=5000,
+    max_steps=200000,
+    eval_every=10000,
 )
 
 hooks = [

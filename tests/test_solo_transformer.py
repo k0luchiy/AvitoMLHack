@@ -93,6 +93,34 @@ def test_solo_modality_dropout_zeros_user_and_floats():
     torch.testing.assert_close(dropped, expected, rtol=1e-5, atol=1e-5)
 
 
+def test_modality_dropout_zeros_user_completely():
+    batch = make_batch(b=2, c=5, h=6)
+    # Feed 1 keeps a history and must be fully modality-dropped; feed 0 has h_count=0
+    # and must stay sensitive to the user vector.
+    batch["h_pad"][0] = True
+    model = SoloTransformerRanker(
+        width=16, heads=2, dropout=0.0, enc_layers=1, cross_layers=1, set_layers=1,
+        num_intents=4, pair_metrics=2, pair_proj_dim=8, pair_gates=2, tabular_columns=None,
+        empty_hist_prob=0.0, hist_event_dropout=0.0,
+    )
+    model.train()
+    other = {
+        **batch,
+        "user": torch.randn_like(batch["user"]),
+        "floats": torch.randn_like(batch["floats"]),
+    }
+    torch.manual_seed(0)
+    logits_a, aux_a = model(batch, return_aux=True, modality_dropout=1.0)
+    torch.manual_seed(0)
+    logits_b, aux_b = model(other, return_aux=True, modality_dropout=1.0)
+
+    # h_count > 0: user/floats are fully dropped, so replacing them must not matter.
+    torch.testing.assert_close(logits_a[1], logits_b[1], rtol=0.0, atol=0.0)
+    torch.testing.assert_close(aux_a[1], aux_b[1], rtol=0.0, atol=0.0)
+    # h_count == 0: the user branch is not dropped and must still change the score.
+    assert not torch.allclose(logits_a[0], logits_b[0], rtol=0.0, atol=0.0)
+
+
 def test_solo_history_zero_no_collapse_and_user_sensitivity():
     torch.manual_seed(7)
     model = SoloTransformerRanker(

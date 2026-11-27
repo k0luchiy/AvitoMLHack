@@ -9,4 +9,11 @@ experiment = dict(
 )
 
 # Step D (after Step B stabilises): test stable HSTU pointwise attention vs softmax on 101-300 feeds.
-nn = dict(pointwise="hstu")
+nn = dict(
+    pointwise="hstu",
+    train_files=0,
+    workers=6,
+    attention_budget=1_800_000,
+    max_steps=350000,
+    eval_every=10000,
+)

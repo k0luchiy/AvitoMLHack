@@ -16,4 +16,9 @@ nn = dict(
     modern_block=True,
     use_numeric_ple=True,
     collab_row_dropout=0.2,
+    train_files=0,
+    workers=6,
+    attention_budget=1_800_000,
+    max_steps=350000,
+    eval_every=10000,
 )

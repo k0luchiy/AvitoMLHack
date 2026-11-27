@@ -12,4 +12,9 @@ experiment = dict(
 nn = dict(
     loss="listwise_lambda_ndcg",
     hybrid_hstu=True,
+    train_files=0,
+    workers=6,
+    attention_budget=2_000_000,
+    max_steps=200000,
+    eval_every=10000,
 )
