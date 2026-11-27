@@ -37,6 +37,7 @@ SHARED_DEFAULTS = dict(arch="decoder", width=128, layers=2, heads=4, dropout=0.1
                        loss="listwise_softmax", pointwise=False,
                        multitask=False, prob_weight=0.1,
                        modality_dropout=0.0, modality_dropout_end=None, modality_dropout_decay_frac=0.5,
+                       tabular_norm="none",
                        lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
                        eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, device="cuda", amp=True,
                        grad_clip=1.0, train_cap_t1=None)
@@ -49,9 +50,9 @@ MONO_KEYS = ("width", "layers", "heads", "dropout", "use_neuromorphic", "stm_slo
              "soft_reset", "use_astrocyte", "history_sees_candidates", "history_attention",
              "candidate_attention")
 GRAPH_KEYS = ("width", "layers", "heads", "dropout", "pointwise", "candidate_attention",
-              "tabular_features")
+              "tabular_features", "tabular_norm")
 GRAPH_DEFAULTS = dict(width=128, layers=3, heads=4, dropout=0.1, pointwise=False,
-                      attention_budget=1_000_000)
+                      tabular_norm="none", attention_budget=1_000_000)
 MONO_DEFAULTS = dict(width=192, layers=4, heads=8, lr=5e-4, weight_decay=0.05, warmup=3000,
                      attention_budget=1_000_000)
 MONO_TABULAR_COLUMNS = (*COLLAB_COLUMNS, "cf_sum_dm", "cf_sum_rk", "cf_max_dm", "cf_max_rk")

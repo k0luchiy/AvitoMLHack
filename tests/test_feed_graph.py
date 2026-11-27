@@ -60,6 +60,32 @@ def test_feed_graph_tabular_branch():
     assert torch.isfinite(model(batch)).all()
 
 
+def test_feed_graph_log1p_tabular_is_finite_and_starts_as_noop():
+    batch = make_batch()
+    batch["tabular"] = torch.randn(2, 5, 3) * 1e6
+    batch["tabular"][0, 0, 0] = float("nan")
+    model = FeedGraphRanker(width=16, layers=1, heads=2, dropout=0.0,
+                            tabular_features=3, tabular_norm="log1p")
+    model.eval()
+    with torch.no_grad():
+        scores = model(batch)
+        zeroed = {k: v.clone() for k, v in batch.items()}
+        zeroed["tabular"] = torch.zeros_like(batch["tabular"])
+        noop_scores = model(zeroed)
+    assert torch.isfinite(scores).all()
+    # The output layer is zero-initialised: heavy tails and NaNs cannot move the score at init.
+    torch.testing.assert_close(scores, noop_scores, rtol=1e-6, atol=1e-6)
+
+
+def test_feed_graph_rejects_bad_tabular_norm():
+    try:
+        FeedGraphRanker(width=16, layers=1, heads=2, tabular_features=3, tabular_norm="ple")
+    except ValueError as error:
+        assert "tabular_norm" in str(error)
+    else:
+        raise AssertionError("expected a ValueError")
+
+
 def test_feed_graph_rejects_bad_head_width():
     try:
         FeedGraphRanker(width=10, heads=4)
@@ -75,5 +101,6 @@ def test_feed_graph_config_and_build():
     assert params["attention_budget"] == 1_000_000
     model = build_model({"arch": "feed_graph", "width": 16, "layers": 1, "heads": 2,
                          "dropout": 0.0, "pointwise": False, "candidate_attention": True,
-                         "tabular_features": 0})
+                         "tabular_features": 0, "tabular_norm": "log1p"})
     assert isinstance(model, FeedGraphRanker)
+    assert model.tabular_norm == "log1p"

@@ -18,6 +18,27 @@ N_TYPES = 4
 N_CATEGORIES = 54  # category ids 0..53
 
 
+class TabularEncoder(nn.Module):
+    """Signed log1p + explicit missing mask + 2-layer MLP for heavy-tailed tabular features.
+
+    The branch is zero-initialised at the output, so a v2 model starts from the same
+    predictions as the content-only graph and learns how much table signal to add.
+    """
+
+    def __init__(self, features: int, width: int):
+        super().__init__()
+        self.input = nn.Sequential(nn.Linear(features * 2, width), nn.LayerNorm(width), nn.GELU())
+        self.output = nn.Linear(width, width)
+        nn.init.zeros_(self.output.weight)
+        nn.init.zeros_(self.output.bias)
+
+    def forward(self, values: torch.Tensor) -> torch.Tensor:
+        missing = ~torch.isfinite(values)
+        values = torch.nan_to_num(values, nan=0.0, posinf=0.0, neginf=0.0)
+        values = values.sign() * torch.log1p(values.abs())
+        return self.output(self.input(torch.cat([values, missing.float()], dim=-1)))
+
+
 class GraphLayer(nn.Module):
     """Typed attention with a cos/same-category bias added to the logits."""
 
@@ -67,8 +88,10 @@ class GraphLayer(nn.Module):
 class FeedGraphRanker(nn.Module):
     def __init__(self, width: int = 128, layers: int = 3, heads: int = 4, dropout: float = 0.1,
                  pointwise: bool = False, candidate_attention: bool = True,
-                 tabular_features: int = 0):
+                 tabular_features: int = 0, tabular_norm: str = "none"):
         super().__init__()
+        if tabular_norm not in ("none", "log1p"):
+            raise ValueError("tabular_norm must be 'none' or 'log1p'")
         self.item = nn.Linear(128, width)
         self.user = nn.Linear(128, width)
         self.category = nn.Embedding(N_CATEGORY, width)
@@ -81,7 +104,12 @@ class FeedGraphRanker(nn.Module):
         self.history_length = nn.Embedding(MAX_HISTORY + 1, width)
         self.missing = nn.Embedding(2, width)
         self.floats = nn.Linear(len(FLOATS), width)
-        self.tabular = nn.Linear(tabular_features, width) if tabular_features else None
+        self.tabular_norm = tabular_norm
+        if tabular_features:
+            self.tabular = (nn.Linear(tabular_features, width) if tabular_norm == "none"
+                            else TabularEncoder(tabular_features, width))
+        else:
+            self.tabular = None
         self.layers = nn.ModuleList(
             GraphLayer(width, heads, dropout, pointwise) for _ in range(layers))
         self.norm = nn.LayerNorm(width)
@@ -110,7 +138,11 @@ class FeedGraphRanker(nn.Module):
                     + self.floats(torch.nan_to_num(batch["floats"].float()))
                     + self.feed_length(c_count)[:, None])
         if self.tabular is not None:
-            c_tokens = c_tokens + self.tabular(torch.nan_to_num(batch["tabular"].float()))
+            tabular = batch["tabular"].float()
+            if self.tabular_norm == "log1p":
+                c_tokens = c_tokens + self.tabular(tabular)
+            else:
+                c_tokens = c_tokens + self.tabular(torch.nan_to_num(tabular, nan=0.0, posinf=0.0, neginf=0.0))
         positions = ((~h_pad).cumsum(1) - 1).clamp(0, MAX_HISTORY - 1)
         h_tokens = (self.item(h_emb) + self.category((batch["h_category"] + 128).clamp(0, N_CATEGORY - 1))
                     + self.event_type(batch["h_type"].clamp(0, N_TYPE - 1))
