@@ -31,6 +31,7 @@ from ..nn.decoupled import DecoupledTransformerRanker
 from ..nn.feed_graph import FeedGraphRanker
 from ..nn.model import NNRanker
 from ..nn.mono_transformer import MonoTransformerRanker
+from ..nn.solo_transformer import SoloTransformerRanker
 from .runner import Runner, finish, prepare_run
 
 SHARED_DEFAULTS = dict(
@@ -40,8 +41,8 @@ SHARED_DEFAULTS = dict(
     modality_dropout=0.0, modality_dropout_end=None, modality_dropout_decay_frac=0.5,
     tabular_norm="none", init_weights=None,
     lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
-    eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, device="cuda", amp=True,
-    grad_clip=1.0, train_cap_t1=None,
+    eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, prefetch_factor=2,
+    device="cuda", amp=True, grad_clip=1.0, train_cap_t1=None,
 )
 MONO_ONLY_DEFAULTS = dict(
     history_sees_candidates=False, history_attention=True, use_tabular=False,
@@ -55,7 +56,19 @@ DECOUPLED_ONLY_DEFAULTS = dict(
     enc_layers=2, cross_layers=2, set_layers=2,
     pair_metrics=4, pair_proj_dim=48, pair_gates=4,
 )
-DEFAULTS = {**SHARED_DEFAULTS, **MONO_ONLY_DEFAULTS, **GRAPH_ONLY_DEFAULTS, **DECOUPLED_ONLY_DEFAULTS}
+SOLO_ONLY_DEFAULTS = dict(
+    num_intents=12, hybrid_hstu=False,
+    cf_dropout=0.35, it_dropout=0.20, gd1_dropout=0.25,
+    empty_hist_prob=0.04, hist_event_dropout=0.10,
+    aux_content_weight=0.2, backbone_lr_mult=1.0,
+)
+DEFAULTS = {
+    **SHARED_DEFAULTS,
+    **MONO_ONLY_DEFAULTS,
+    **GRAPH_ONLY_DEFAULTS,
+    **DECOUPLED_ONLY_DEFAULTS,
+    **SOLO_ONLY_DEFAULTS,
+}
 
 MODEL_KEYS = ("width", "layers", "heads", "dropout", "candidate_attention", "multitask")
 MONO_KEYS = ("width", "layers", "heads", "dropout", "history_sees_candidates",
@@ -71,6 +84,14 @@ DECOUPLED_KEYS = (
     "pair_metrics", "pair_proj_dim", "pair_gates",
     "tabular_features", "tabular_norm", "collab_row_dropout",
     "use_numeric_ple", "numeric_bins",
+)
+SOLO_KEYS = (
+    "width", "heads", "dropout",
+    "enc_layers", "cross_layers", "set_layers",
+    "num_intents", "pair_metrics", "pair_proj_dim", "pair_gates",
+    "hybrid_hstu", "candidate_attention", "use_numeric_ple", "numeric_bins",
+    "tabular_columns", "cf_dropout", "it_dropout", "gd1_dropout",
+    "empty_hist_prob", "hist_event_dropout",
 )
 
 GRAPH_DEFAULTS = dict(
@@ -89,6 +110,17 @@ DECOUPLED_DEFAULTS = dict(
     ema=0.9995, betas=(0.9, 0.98),
     collab_row_dropout=0.0, use_numeric_ple=True,
     **DECOUPLED_ONLY_DEFAULTS,
+)
+SOLO_DEFAULTS = dict(
+    width=256, heads=8, dropout=0.1,
+    enc_layers=2, cross_layers=2, set_layers=3,
+    num_intents=12, pair_metrics=4, pair_proj_dim=48, pair_gates=4,
+    hybrid_hstu=False, candidate_attention=True, use_numeric_ple=True,
+    cf_dropout=0.35, it_dropout=0.20, gd1_dropout=0.25,
+    empty_hist_prob=0.04, hist_event_dropout=0.10,
+    aux_content_weight=0.2, backbone_lr_mult=1.0,
+    lr=5e-4, weight_decay=0.05, warmup=2000,
+    ema=0.9995, betas=(0.9, 0.98), attention_budget=1_500_000,
 )
 MONO_TABULAR_COLUMNS = (*COLLAB_COLUMNS, "cf_sum_dm", "cf_sum_rk", "cf_max_dm", "cf_max_rk")
 N_INPUTS = len(CANDIDATE) - 1 + 1 + len(HISTORY)  # candidate fields without item_id, user embedding, history
@@ -112,12 +144,12 @@ def nn_config(cfg: Config) -> dict:
         raise ValueError(f"nn: unknown keys {sorted(unknown)}")
     arch = raw.get("arch", SHARED_DEFAULTS["arch"])
     if arch == "mono_neuromorphic":
-        for key in (*GRAPH_ONLY_DEFAULTS, *DECOUPLED_ONLY_DEFAULTS):
+        for key in (*GRAPH_ONLY_DEFAULTS, *DECOUPLED_ONLY_DEFAULTS, *SOLO_ONLY_DEFAULTS):
             if key in raw:
                 raise ValueError(f"nn.{key} is not supported for arch='mono_neuromorphic'")
         if raw.get("modality_dropout", 0.0) or raw.get("modality_dropout_end") is not None:
             raise ValueError("nn.modality_dropout is only supported for arch='decoder'")
-        strip = set(GRAPH_ONLY_DEFAULTS) | set(DECOUPLED_ONLY_DEFAULTS)
+        strip = set(GRAPH_ONLY_DEFAULTS) | set(DECOUPLED_ONLY_DEFAULTS) | set(SOLO_ONLY_DEFAULTS)
         params = {k: v for k, v in (DEFAULTS | MONO_DEFAULTS | raw).items() if k not in strip}
         if params["neg_per_feed"] or params["multitask"]:
             raise ValueError("mono_neuromorphic requires full feeds and a single scoring head")
@@ -126,10 +158,11 @@ def nn_config(cfg: Config) -> dict:
         if not 0 <= params["ema"] < 1:
             raise ValueError("nn.ema must be in [0, 1)")
     elif arch == "feed_graph":
-        for key in DECOUPLED_ONLY_DEFAULTS:
+        for key in (*DECOUPLED_ONLY_DEFAULTS, *SOLO_ONLY_DEFAULTS):
             if key in raw:
-                raise ValueError(f"nn.{key} is only supported for arch='decoupled'")
-        params = {k: v for k, v in (DEFAULTS | GRAPH_DEFAULTS | raw).items() if k not in DECOUPLED_ONLY_DEFAULTS}
+                raise ValueError(f"nn.{key} is not supported for arch='feed_graph'")
+        strip = set(DECOUPLED_ONLY_DEFAULTS) | set(SOLO_ONLY_DEFAULTS)
+        params = {k: v for k, v in (DEFAULTS | GRAPH_DEFAULTS | raw).items() if k not in strip}
         if params["neg_per_feed"] or params["multitask"]:
             raise ValueError("feed_graph requires full feeds and a single scoring head")
         if raw.get("modality_dropout", 0.0) or raw.get("modality_dropout_end") is not None:
@@ -140,7 +173,10 @@ def nn_config(cfg: Config) -> dict:
         for key in ("typed_edge_bias", "modern_block", "fix_init"):
             if key in raw:
                 raise ValueError(f"nn.{key} is only supported for arch='feed_graph'")
-        strip = set(GRAPH_ONLY_DEFAULTS) - {"collab_row_dropout", "use_numeric_ple"}
+        for key in SOLO_ONLY_DEFAULTS:
+            if key in raw:
+                raise ValueError(f"nn.{key} is only supported for arch='solo_transformer'")
+        strip = (set(GRAPH_ONLY_DEFAULTS) - {"collab_row_dropout", "use_numeric_ple"}) | set(SOLO_ONLY_DEFAULTS)
         params = {k: v for k, v in (DEFAULTS | DECOUPLED_DEFAULTS | raw).items() if k not in strip}
         if params["neg_per_feed"] or params["multitask"]:
             raise ValueError("decoupled requires full feeds and a single scoring head")
@@ -151,13 +187,36 @@ def nn_config(cfg: Config) -> dict:
         if any(params[k] < 1 for k in ("pair_metrics", "pair_proj_dim", "pair_gates")):
             raise ValueError("decoupled pair_metrics, pair_proj_dim and pair_gates must be positive")
         _validate_collab_and_ema(params)
+    elif arch == "solo_transformer":
+        for key in ("typed_edge_bias", "modern_block", "fix_init", "collab_row_dropout",
+                    "history_sees_candidates", "history_attention", "numeric"):
+            if key in raw:
+                raise ValueError(f"nn.{key} is not supported for arch='solo_transformer'")
+        strip = {"typed_edge_bias", "modern_block", "fix_init", "collab_row_dropout",
+                 "history_sees_candidates", "history_attention", "numeric"}
+        params = {k: v for k, v in (DEFAULTS | SOLO_DEFAULTS | raw).items() if k not in strip}
+        if params["neg_per_feed"] or params["multitask"]:
+            raise ValueError("solo_transformer requires full feeds and a single scoring head")
+        if params["ema"] is not None and not 0 <= params["ema"] < 1:
+            raise ValueError("nn.ema must be in [0, 1)")
+        if any(params[k] < 0 for k in ("enc_layers", "cross_layers", "set_layers", "num_intents")):
+            raise ValueError("solo_transformer enc_layers, cross_layers, set_layers and num_intents must be nonnegative")
+        if any(params[k] < 1 for k in ("pair_metrics", "pair_proj_dim", "pair_gates")):
+            raise ValueError("solo_transformer pair_metrics, pair_proj_dim and pair_gates must be positive")
+        for key in ("cf_dropout", "it_dropout", "gd1_dropout", "empty_hist_prob", "hist_event_dropout"):
+            if not 0.0 <= float(params[key]) <= 1.0:
+                raise ValueError(f"nn.{key} must be in [0, 1]")
+        if float(params["aux_content_weight"]) < 0.0:
+            raise ValueError("nn.aux_content_weight must be nonnegative")
+        if float(params["backbone_lr_mult"]) <= 0.0:
+            raise ValueError("nn.backbone_lr_mult must be positive")
     elif arch == "decoder":
         if raw.get("use_tabular"):
-            raise ValueError("nn.use_tabular requires mono_neuromorphic, feed_graph or decoupled")
-        for key in (*GRAPH_ONLY_DEFAULTS, *DECOUPLED_ONLY_DEFAULTS):
+            raise ValueError("nn.use_tabular requires mono_neuromorphic, feed_graph or decoupled (or solo_transformer)")
+        for key in (*GRAPH_ONLY_DEFAULTS, *DECOUPLED_ONLY_DEFAULTS, *SOLO_ONLY_DEFAULTS):
             if raw.get(key):
                 raise ValueError(f"nn.{key} is not supported for arch='decoder'")
-        strip = set(MONO_ONLY_DEFAULTS) | set(GRAPH_ONLY_DEFAULTS) | set(DECOUPLED_ONLY_DEFAULTS)
+        strip = set(MONO_ONLY_DEFAULTS) | set(GRAPH_ONLY_DEFAULTS) | set(DECOUPLED_ONLY_DEFAULTS) | set(SOLO_ONLY_DEFAULTS)
         ignored = sorted(set(raw) & strip)
         if ignored:
             logger.warning(f"nn: arch='decoder' ignores arch-specific keys {ignored}")
@@ -171,6 +230,8 @@ def nn_config(cfg: Config) -> dict:
         raise ValueError("nn.modality_dropout_end must be in [0, 1]")
     if not 0.0 < params["modality_dropout_decay_frac"] <= 1.0:
         raise ValueError("nn.modality_dropout_decay_frac must be in (0, 1]")
+    if params["prefetch_factor"] is not None and params["prefetch_factor"] < 1:
+        raise ValueError("nn.prefetch_factor must be positive")
     if any(params[key] < 1 for key in ("max_steps", "eval_every", "batch_feeds", "eval_batch_feeds")):
         raise ValueError("nn max_steps, eval_every, batch_feeds and eval_batch_feeds must be positive")
     if any(params[key] < 0 for key in ("train_files", "workers")):
@@ -292,6 +353,10 @@ def build_model(params: dict):
         return FeedGraphRanker(**{k: kwargs[k] for k in GRAPH_KEYS if k in kwargs})
     if arch == "decoupled":
         return DecoupledTransformerRanker(**{k: kwargs[k] for k in DECOUPLED_KEYS if k in kwargs})
+    if arch == "solo_transformer":
+        solo_kwargs = {k: kwargs[k] for k in SOLO_KEYS if k in kwargs}
+        solo_kwargs["tabular_columns"] = tuple(solo_kwargs.get("tabular_columns") or ())
+        return SoloTransformerRanker(**solo_kwargs)
     if arch == "decoder":
         return NNRanker(**{k: kwargs[k] for k in MODEL_KEYS if k in kwargs})
     raise ValueError(f"Unknown checkpoint architecture: {arch!r}")
@@ -346,21 +411,50 @@ def _resolve_init_weights(value: str | Path | None) -> Path | None:
     raise FileNotFoundError(f"init_weights checkpoint not found: {value!r}")
 
 
+_NO_DECAY_NAMES = (
+    "bias_cos", "bias_cat", "bias_recency", "bias_type", "bias_source",
+    "set_center_scale", "log_tau", "thresholds", "slots",
+)
+_COLLAB_PREFIXES = ("tabular.", "collab_set.", "collab_norm.", "collab_head.", "coverage_gate.")
+
+
 def optimizer_for(model, params, no_decay_mode: bool):
     if not no_decay_mode:
         return torch.optim.AdamW(model.parameters(), lr=params["lr"], weight_decay=params["weight_decay"])
     embeddings = {id(module.weight) for module in model.modules() if isinstance(module, torch.nn.Embedding)}
-    decay, no_decay = [], []
+    backbone_lr_mult = float(params.get("backbone_lr_mult", 1.0))
+    lr = float(params["lr"])
+    wd = float(params["weight_decay"])
+    betas = tuple(params["betas"])
+    if backbone_lr_mult == 1.0:
+        decay, no_decay = [], []
+        for name, param in model.named_parameters():
+            if not param.requires_grad:
+                continue
+            is_no_decay = param.ndim < 2 or name.endswith(_NO_DECAY_NAMES) or id(param) in embeddings
+            (no_decay if is_no_decay else decay).append(param)
+        return torch.optim.AdamW(
+            [{"params": decay}, {"params": no_decay, "weight_decay": 0}],
+            lr=lr, weight_decay=wd, betas=betas,
+        )
+
+    collab_decay, collab_no_decay = [], []
+    backbone_decay, backbone_no_decay = [], []
     for name, param in model.named_parameters():
         if not param.requires_grad:
             continue
-        is_bias_param = param.ndim < 2 or name.endswith(("bias_cos", "bias_cat", "bias_recency"))
-        group = no_decay if is_bias_param or id(param) in embeddings else decay
-        group.append(param)
-    return torch.optim.AdamW(
-        [{"params": decay}, {"params": no_decay, "weight_decay": 0}],
-        lr=params["lr"], weight_decay=params["weight_decay"], betas=tuple(params["betas"]),
-    )
+        is_no_decay = param.ndim < 2 or name.endswith(_NO_DECAY_NAMES) or id(param) in embeddings
+        if name.startswith(_COLLAB_PREFIXES):
+            (collab_no_decay if is_no_decay else collab_decay).append(param)
+        else:
+            (backbone_no_decay if is_no_decay else backbone_decay).append(param)
+    groups = [
+        {"params": collab_decay, "lr": lr, "weight_decay": wd},
+        {"params": collab_no_decay, "lr": lr, "weight_decay": 0.0},
+        {"params": backbone_decay, "lr": lr * backbone_lr_mult, "weight_decay": wd},
+        {"params": backbone_no_decay, "lr": lr * backbone_lr_mult, "weight_decay": 0.0},
+    ]
+    return torch.optim.AdamW([g for g in groups if g["params"]], lr=lr, weight_decay=wd, betas=betas)
 
 
 def train_nn(cfg: Config) -> dict:
@@ -369,7 +463,8 @@ def train_nn(cfg: Config) -> dict:
     mono = arch == "mono_neuromorphic"
     graph = arch == "feed_graph"
     decoupled = arch == "decoupled"
-    full = mono or graph or decoupled
+    solo = arch == "solo_transformer"
+    full = mono or graph or decoupled or solo
     train_cap_t1 = params["train_cap_t1"]
     tabular = bool(params.get("use_tabular")) if full else False
     tabular_columns = ((params["tabular_columns"] or MONO_TABULAR_COLUMNS) if tabular else None)
@@ -404,7 +499,7 @@ def train_nn(cfg: Config) -> dict:
                         full_batches_only=not full)
     workers = min(params["workers"], len(files))
     loader = DataLoader(stream, batch_size=None, num_workers=workers, pin_memory=device.type == "cuda",
-                        prefetch_factor=(1 if mono else 4) if workers else None, persistent_workers=bool(workers),
+                        prefetch_factor=params["prefetch_factor"] if workers else None, persistent_workers=bool(workers),
                         # fork after polars started its thread pool deadlocks the workers
                         multiprocessing_context="spawn" if workers else None)
 
@@ -413,10 +508,16 @@ def train_nn(cfg: Config) -> dict:
         model_params.update(arch=arch, tabular_features=len(tabular_columns or []))
         if params["numeric"] == "ple16":
             model_params["numeric_bins"] = fit_numeric_bins(files, data_cfg, train_cap_t1, seed)
-    elif graph or decoupled:
-        keys = GRAPH_KEYS if graph else DECOUPLED_KEYS
+    elif graph or decoupled or solo:
+        keys = GRAPH_KEYS if graph else (DECOUPLED_KEYS if decoupled else SOLO_KEYS)
         model_params = {k: params[k] for k in keys if k in params}
-        model_params.update(arch=arch, tabular_features=len(tabular_columns or []))
+        if solo:
+            model_params.update(
+                arch=arch,
+                tabular_columns=list(tabular_columns) if tabular_columns else None,
+            )
+        else:
+            model_params.update(arch=arch, tabular_features=len(tabular_columns or []))
         if params.get("use_numeric_ple"):
             pre_bins = None
             if init_weights_path is not None and init_weights_path.with_name("model.json").exists():
@@ -472,12 +573,14 @@ def train_nn(cfg: Config) -> dict:
         drop_prob = (
             modality_dropout_prob(step, total, params["modality_dropout"],
                                   params["modality_dropout_end"], params["modality_dropout_decay_frac"])
-            if not full else 0.0
+            if (not full or solo) else 0.0
         )
         for batch, count in zip(microbatches, counts):
             batch = to_device(batch, device)
             with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp):
-                if full:
+                if solo:
+                    scores, s_content = model(batch, return_aux=True, modality_dropout=drop_prob)
+                elif full:
                     scores = model(batch)
                 elif params["multitask"]:
                     scores, probability_logits = model(batch, return_prob=True, modality_dropout=drop_prob)
@@ -485,7 +588,11 @@ def train_nn(cfg: Config) -> dict:
                     scores = model(batch, modality_dropout=drop_prob)
             keep = ~batch["c_pad"]
             loss = loss_fn(scores.float(), batch["target"], batch["c_pad"])
-            if params["multitask"]:
+            if solo and model.tabular is not None and params["aux_content_weight"] > 0.0:
+                loss = loss + float(params["aux_content_weight"]) * loss_fn(
+                    s_content.float(), batch["target"], batch["c_pad"]
+                )
+            elif params["multitask"]:
                 bce = F.binary_cross_entropy_with_logits(
                     probability_logits[keep].float(), batch["target"][keep].float()
                 )

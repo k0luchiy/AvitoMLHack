@@ -57,3 +57,65 @@ class MaskedBCE(nn.Module):
     def forward(self, scores, targets, padding):
         keep = ~padding
         return F.binary_cross_entropy_with_logits(scores[keep], targets[keep].float())
+
+
+@LOSSES.register("lambda_ndcg")
+class LambdaNDCGLoss(nn.Module):
+    """Pairwise logistic surrogate weighted by detached |Delta NDCG| per (pos, neg) pair."""
+
+    def __init__(self, temperature: float = 1.0, norm_by_log_n: bool = True):
+        super().__init__()
+        self.temperature = float(temperature)
+        self.norm_by_log_n = bool(norm_by_log_n)
+
+    def forward(self, scores: torch.Tensor, targets: torch.Tensor, padding: torch.Tensor) -> torch.Tensor:
+        scores = scores.float().masked_fill(padding, 0.0)
+        valid = ~padding
+        pos = (targets > 0) & valid
+        neg = (targets <= 0) & valid
+
+        detached = scores.detach().masked_fill(padding, float("-inf"))
+        order = detached.argsort(dim=1, descending=True)
+        ranks = torch.empty_like(order)
+        ranks.scatter_(1, order, torch.arange(scores.shape[1], device=scores.device).expand_as(order))
+        discounts = 1.0 / torch.log2(ranks.float() + 2.0)
+
+        n_pos = pos.sum(dim=1)
+        ideal_disc = 1.0 / torch.log2(
+            torch.arange(scores.shape[1], device=scores.device, dtype=torch.float32) + 2.0
+        )
+        ideal_cum = torch.cumsum(ideal_disc, dim=0)
+        idcg = torch.where(
+            n_pos > 0,
+            ideal_cum[(n_pos - 1).clamp(min=0)],
+            torch.ones_like(n_pos, dtype=torch.float32),
+        )
+
+        pair_mask = pos[:, :, None] & neg[:, None, :]
+        delta_ndcg = (discounts[:, :, None] - discounts[:, None, :]).abs() / idcg[:, None, None]
+        diff = (scores[:, :, None] - scores[:, None, :]) / self.temperature
+        pair_loss = (F.softplus(-diff) * delta_ndcg).masked_fill(~pair_mask, 0.0)
+
+        denom = n_pos.clamp(min=1).float()
+        if self.norm_by_log_n:
+            denom = denom * torch.log2(valid.sum(dim=1).clamp(min=1).float() + 1.0)
+        feed_loss = pair_loss.sum(dim=(1, 2)) / denom
+        has_pairs = pair_mask.any(dim=(1, 2))
+        return feed_loss[has_pairs].mean() if has_pairs.any() else scores.sum() * 0.0
+
+
+@LOSSES.register("listwise_lambda_ndcg")
+class HybridListwiseLambdaNDCG(nn.Module):
+    """ListwiseSoftmax + lambda_weight * LambdaNDCG (stable start + sharp top-30 and n_pos=1)."""
+
+    def __init__(self, lambda_weight: float = 0.5, temperature: float = 1.0):
+        super().__init__()
+        self.listwise = ListwiseSoftmax()
+        self.lambda_ndcg = LambdaNDCGLoss(temperature=temperature, norm_by_log_n=True)
+        self.lambda_weight = float(lambda_weight)
+
+    def forward(self, scores: torch.Tensor, targets: torch.Tensor, padding: torch.Tensor) -> torch.Tensor:
+        scores_f = scores.float()
+        return self.listwise(scores_f, targets, padding) + self.lambda_weight * self.lambda_ndcg(
+            scores_f, targets, padding
+        )
