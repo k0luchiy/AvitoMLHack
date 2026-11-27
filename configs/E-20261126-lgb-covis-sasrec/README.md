@@ -5,7 +5,7 @@ status: done            # draft | running | done | failed | abandoned
 owner: antigravity
 created: 2026-11-26
 baseline: E-20261114-lgb-covis
-decision: inconclusive           # accepted | rejected | inconclusive
+decision: rejected           # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
 val_ndcg: 0.37579        # written by tools/train.py
 delta: -0.00132              # written by tools/train.py (vs baseline)
@@ -69,6 +69,8 @@ _Обновлено автоматически: 2026-11-27T04:41:35, commit `unk
 для **конкретного набора** `seq_sasrec_v1` (CPU, `max_len=128`, 10k), а не приговор
 архитектуре: A100 20k дал уже **0.35094**, и кривая росла.
 
-Поэтому решение — `inconclusive`, H-072 остаётся в работе. Следующий гейт — экспорт
-`seq_sasrec_v1_a100` из 20k-модели (и 40k, когда досчитается) и новый GBDT-эксперимент;
-на этом же val пороги не подбираем.
+Финальная проверка на A100-фичах 20k-модели дала **0.37634** (Δ −0.00018 к control
+0.37652), на V100-10k — **0.37653** (Δ +0.00000); энкодер вышел на плато (40k: 0.35075 @25k).
+Ни один набор `seq_*` не даёт GBDT-прироста → `rejected` для H-072 в этом виде.
+Возвращаться к последовательному энкодеру имеет смысл только как к ветке `Feed-Graph`
+(sequence-aware pretrain), а не как к скалярным фичам GBDT.
