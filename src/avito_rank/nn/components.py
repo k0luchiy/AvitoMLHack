@@ -1,0 +1,284 @@
+"""Shared building blocks for inductive neural ranking architectures."""
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+N_CATEGORIES = 54  # category ids 0..53
+# Base: f1..f5 (5), to_user, best, mean, recent8, h_max_s1, h_top5_mean, cc_max, cc_mean (8),
+# same_category, cat_share_feed (2) -> 15.
+# Context: 13 continuous -> _dm (13) + _rk (13) = 26; 10 key -> gapcat (10); 4 validity flags -> 55.
+_CONT_INDICES = tuple(range(13))
+_GAPCAT_INDICES = (0, 1, 2, 3, 4, 5, 6, 9, 10, 11)
+N_NUMERIC_FEATURES = 15 + 2 * len(_CONT_INDICES) + len(_GAPCAT_INDICES) + 4  # 55
+# Skip scalars in self.score: (to_user, best, h_max_s1, h_top5_mean, cc_max) + their _rk.
+_SKIP_BASE = (5, 6, 9, 10, 11)
+_RK_OFFSET = 15 + len(_CONT_INDICES)
+SKIP_INDICES = (*_SKIP_BASE, *(_RK_OFFSET + i for i in _SKIP_BASE))
+N_SKIP_SCALARS = len(SKIP_INDICES)  # 10
+
+
+class RMSNorm(nn.Module):
+    """Root-mean-square layer normalisation computed in FP32."""
+
+    def __init__(self, width: int, eps: float = 1e-6):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(width))
+        self.eps = eps
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        norm = x.float().pow(2).mean(-1, keepdim=True).add(self.eps).rsqrt()
+        return (x.float() * norm).to(x.dtype) * self.weight
+
+
+class SwiGLU(nn.Module):
+    """SwiGLU feed-forward block with 8/3 * width hidden size aligned to 32."""
+
+    def __init__(self, width: int, dropout: float = 0.1):
+        super().__init__()
+        hidden = ((int(width * 8 / 3) + 31) // 32) * 32
+        self.w12 = nn.Linear(width, 2 * hidden)
+        self.w3 = nn.Linear(hidden, width)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x1, x2 = self.w12(x).chunk(2, dim=-1)
+        return self.w3(self.dropout(F.silu(x1) * x2))
+
+
+class TabularEncoder(nn.Module):
+    """Signed log1p + explicit missing mask + 2-layer MLP for heavy-tailed tabular features.
+
+    Zero-initialised output preserves content-only predictions at step 0.
+    Optional row_dropout masks entire candidate rows as missing during training
+    to mirror test-time cold-start items.
+    """
+
+    def __init__(self, features: int, width: int, row_dropout: float = 0.0):
+        super().__init__()
+        if not 0.0 <= float(row_dropout) <= 1.0:
+            raise ValueError(f"row_dropout must be in [0, 1], got {row_dropout}")
+        self.row_dropout = float(row_dropout)
+        self.input = nn.Sequential(nn.Linear(features * 2, width), nn.LayerNorm(width), nn.GELU())
+        self.output = nn.Linear(width, width)
+        nn.init.zeros_(self.output.weight)
+        nn.init.zeros_(self.output.bias)
+
+    def forward(self, values: torch.Tensor) -> torch.Tensor:
+        missing = ~torch.isfinite(values)
+        if self.training and self.row_dropout > 0.0:
+            drop = torch.rand(values.shape[:-1], device=values.device) < self.row_dropout
+            missing = missing | drop[..., None]
+        clean = torch.where(missing, torch.zeros_like(values), values)
+        clean = clean.sign() * torch.log1p(clean.abs())
+        return self.output(self.input(torch.cat([clean, missing.float()], dim=-1)))
+
+
+class PiecewiseLinearEncoder(nn.Module):
+    """Vectorized FP32 PLE-16 encoding with a zero-initialised 2-layer MLP."""
+
+    def __init__(self, features: int, width: int, n_bins: int = 16, bins=None):
+        super().__init__()
+        self.features = features
+        self.n_bins = n_bins
+        self.register_buffer("edges", self._prepare_edges(features, n_bins, bins))
+        self.input = nn.Sequential(nn.Linear(features * n_bins, width), nn.LayerNorm(width), nn.GELU())
+        self.output = nn.Linear(width, width)
+        nn.init.zeros_(self.output.weight)
+        nn.init.zeros_(self.output.bias)
+
+    @staticmethod
+    def _prepare_edges(features: int, n_bins: int, bins) -> torch.Tensor:
+        if bins is None:
+            return torch.linspace(0.0, 1.0, n_bins + 1).unsqueeze(0).expand(features, -1).clone()
+        if len(bins) != features:
+            raise ValueError(f"numeric_bins must have {features} entries, got {len(bins)}")
+        rows = []
+        for entry in bins:
+            row = torch.as_tensor(entry, dtype=torch.float32)
+            if row.numel() == 0:
+                row = torch.linspace(0.0, 1.0, n_bins + 1)
+            else:
+                if not torch.isfinite(row).all():
+                    raise ValueError("numeric bin boundaries must be finite")
+                row = torch.sort(row).values
+                if row.numel() < n_bins + 1:
+                    pad = row[-1:].expand(n_bins + 1 - row.numel())
+                    row = torch.cat([row, pad], dim=0)
+                elif row.numel() > n_bins + 1:
+                    raise ValueError(f"expected at most {n_bins + 1} bin boundaries, got {row.numel()}")
+            rows.append(row)
+        return torch.stack(rows, dim=0)
+
+    def encode(self, values: torch.Tensor) -> torch.Tensor:
+        with torch.autocast(device_type=values.device.type, enabled=False):
+            vals = torch.nan_to_num(values.float(), nan=0.0, posinf=0.0, neginf=0.0)
+            left = self.edges[:, :-1]
+            width = self.edges[:, 1:] - left
+            active = width > 1e-12
+            encoded = ((vals[..., None] - left) / width.clamp_min(1e-12)).clamp(0.0, 1.0)
+            encoded = torch.where(active, encoded, 0.0)
+            has_bins = active.any(dim=-1)
+            if not has_bins.all():
+                encoded[..., ~has_bins, 0] = vals[..., ~has_bins]
+            return encoded.reshape(*vals.shape[:-1], self.features * self.n_bins)
+
+    def forward(self, values: torch.Tensor) -> torch.Tensor:
+        encoded = self.encode(values)
+        return self.output(self.input(encoded.to(self.input[0].weight.dtype)))
+
+
+def normalize_pointwise_mode(pointwise) -> str:
+    if pointwise is False or pointwise is None or pointwise == "softmax":
+        return "softmax"
+    if pointwise is True or pointwise == "hstu":
+        return "hstu"
+    if pointwise == "softplus":
+        return "softplus"
+    raise ValueError(f"Unsupported pointwise mode: {pointwise!r}")
+
+
+def normalize_feed_vectors(batch: dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """L2-normalise candidate, history and user vectors in FP32 with missing/padded slots zeroed."""
+    c_emb = F.normalize(torch.nan_to_num(batch["c_emb"].float()), dim=-1)
+    c_emb = c_emb.masked_fill((batch["c_missing"].bool() | batch["c_pad"])[..., None], 0.0)
+    h_emb = F.normalize(torch.nan_to_num(batch["h_emb"].float()), dim=-1)
+    h_emb = h_emb.masked_fill((batch["h_missing"].bool() | batch["h_pad"])[..., None], 0.0)
+    user = F.normalize(torch.nan_to_num(batch["user"].float()), dim=-1)
+    return c_emb, h_emb, user
+
+
+def init_token_scales(item: nn.Linear, user: nn.Linear, embeddings) -> None:
+    """Match unit-norm dense projections (0.25 std) against compact discrete embeddings (0.05 std)."""
+    nn.init.normal_(item.weight, std=0.25)
+    nn.init.normal_(user.weight, std=0.25)
+    for emb in embeddings:
+        nn.init.normal_(emb.weight, std=0.05)
+
+
+def _relative_feed_features(values: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
+    """In-feed deviation from mean and normalised average rank (matching Polars rank/size)."""
+    count = valid.sum(1, keepdim=True).clamp_min(1)
+    averages = torch.where(valid, values, 0.0).sum(1, keepdim=True) / count
+    left = values[:, :, None, :]
+    right = values[:, None, :, :]
+    ranks = ((right < left).float() + 0.5 * (right == left).float()) * valid[:, None, :, :]
+    ranks = (ranks.sum(2) + 0.5) / count
+    return torch.cat([
+        torch.where(valid, values - averages, 0.0),
+        torch.where(valid, ranks, 0.0),
+    ], dim=-1)
+
+
+def _category_gap_features(values: torch.Tensor, valid: torch.Tensor,
+                           category: torch.Tensor, valid_cat: torch.Tensor) -> torch.Tensor:
+    """x - max(x) within (feed, category); 0.0 for unknown/padded/single-candidate entries (H-059)."""
+    b, _, k = values.shape
+    valid_both = valid & valid_cat[..., None]
+    cat_idx = category.clamp(0, N_CATEGORIES - 1).long()
+    idx = cat_idx[:, :, None].expand(-1, -1, k)
+    cat_max = torch.full((b, N_CATEGORIES, k), float("-inf"), device=values.device, dtype=torch.float32)
+    src = torch.where(valid_both, values, float("-inf"))
+    cat_max.scatter_reduce_(1, idx, src, reduce="amax", include_self=True)
+    leader = cat_max.gather(1, idx)
+    return torch.where(valid_both & torch.isfinite(leader), values - leader, 0.0)
+
+
+@torch.no_grad()
+def compute_feed_numeric_features(
+    batch: dict,
+    cand: torch.Tensor | None = None,
+    user: torch.Tensor | None = None,
+    hist: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Strict-FP32 in-feed numeric/context features [B, C, 55] and skip scalars [B, C, 10]."""
+    device = batch["c_pad"].device
+    with torch.autocast(device_type=device.type, enabled=False):
+        if cand is None or user is None or hist is None:
+            cand, hist, user = normalize_feed_vectors(batch)
+        c_pad, h_pad = batch["c_pad"], batch["h_pad"]
+        c_valid = ~c_pad
+        valid_c_emb = c_valid & ~batch["c_missing"].bool()
+        valid_h_emb = (~h_pad) & ~batch["h_missing"].bool()
+        valid_user_vec = user.ne(0).any(-1)
+        valid_user = valid_c_emb & valid_user_vec[:, None]
+        valid_hist = valid_c_emb & valid_h_emb.any(-1)[:, None]
+
+        raw_floats = batch["floats"].float()
+        floats_valid = torch.isfinite(raw_floats) & c_valid[..., None]
+        floats = torch.where(floats_valid, raw_floats, 0.0)
+
+        to_user = torch.where(valid_user, (cand * user[:, None, :]).sum(-1), 0.0)
+
+        h_len = hist.shape[1]
+        if h_len > 0:
+            sims = torch.einsum("bnd,bhd->bnh", cand, hist)
+            best = torch.where(valid_hist, sims.masked_fill(~valid_h_emb[:, None, :], -2.0).max(-1).values, 0.0)
+            mean = torch.where(valid_hist, (sims * valid_h_emb[:, None, :]).sum(-1) / valid_h_emb.sum(-1).clamp_min(1)[:, None], 0.0)
+            newest8 = (~h_pad) & ((~h_pad).cumsum(1) <= 8)
+            valid_r8 = valid_h_emb & newest8
+            has_r8 = valid_c_emb & valid_r8.any(-1)[:, None]
+            recent8 = torch.where(has_r8, sims.masked_fill(~valid_r8[:, None, :], -2.0).max(-1).values, 0.0)
+
+            valid_s1 = valid_h_emb & (batch["h_source"] == 1)
+            has_s1 = valid_c_emb & valid_s1.any(-1)[:, None]
+            h_max_s1 = torch.where(has_s1, sims.masked_fill(~valid_s1[:, None, :], -2.0).max(-1).values, 0.0)
+
+            k_top = min(5, h_len)
+            top_vals, _ = sims.masked_fill(~valid_h_emb[:, None, :], -2.0).topk(k_top, dim=-1)
+            top_ok = top_vals > -1.5
+            h_top5_mean = torch.where(
+                valid_hist,
+                torch.where(top_ok, top_vals, 0.0).sum(-1) / top_ok.sum(-1).clamp_min(1),
+                0.0,
+            )
+        else:
+            zeros = torch.zeros_like(to_user)
+            best = mean = recent8 = h_max_s1 = h_top5_mean = zeros
+            has_r8 = has_s1 = torch.zeros_like(valid_user)
+
+        c_len = c_pad.shape[1]
+        cc = torch.einsum("bnd,bmd->bnm", cand, cand)
+        eye_c = torch.eye(c_len, dtype=torch.bool, device=device)
+        other_ok = valid_c_emb[:, None, :] & ~eye_c[None, :, :]
+        valid_cc = valid_c_emb & (valid_c_emb.sum(-1, keepdim=True) >= 2)
+        cc_max = torch.where(valid_cc, cc.masked_fill(~other_ok, -2.0).max(-1).values, 0.0)
+        cc_mean = torch.where(valid_cc, (cc * other_ok).sum(-1) / other_ok.sum(-1).clamp_min(1), 0.0)
+
+        cat = batch["category"]
+        h_cat = batch["h_category"]
+        valid_cat = c_valid & (cat >= 0) & (cat < N_CATEGORIES)
+        h_valid_cat = (~h_pad) & (h_cat >= 0) & (h_cat < N_CATEGORIES)
+        same_category = (
+            (cat[:, :, None] == h_cat[:, None, :]) & valid_cat[:, :, None] & h_valid_cat[:, None, :]
+        ).sum(-1).float()
+        c_hot = F.one_hot(cat.clamp(0, N_CATEGORIES - 1).long(), N_CATEGORIES).float() * valid_cat[..., None].float()
+        cat_share_feed = (c_hot * c_hot.sum(1, keepdim=True)).sum(-1) / c_valid.sum(1, keepdim=True).clamp_min(1)
+
+        base = torch.cat([
+            floats,
+            torch.stack([to_user, best, mean, recent8, h_max_s1, h_top5_mean,
+                         cc_max, cc_mean, same_category, cat_share_feed], dim=-1),
+        ], dim=-1)
+        cont_valid = torch.cat([
+            floats_valid,
+            torch.stack([valid_user, valid_hist, valid_hist, has_r8, has_s1,
+                         valid_hist, valid_cc, valid_cc], dim=-1),
+        ], dim=-1)
+        relative = _relative_feed_features(base[..., _CONT_INDICES], cont_valid)
+        gapcat = _category_gap_features(
+            base[..., _GAPCAT_INDICES],
+            cont_valid[..., _GAPCAT_INDICES],
+            cat, valid_cat,
+        )
+        flags = torch.stack([
+            valid_user.float(), valid_hist.float(), has_s1.float(), valid_cc.float(),
+        ], dim=-1)
+        numeric = torch.cat([base, relative, gapcat, flags], dim=-1)
+        numeric = numeric.masked_fill(c_pad[..., None], 0.0)
+        return numeric, numeric[..., SKIP_INDICES]
+
+
+def feed_numeric_values(batch: dict) -> torch.Tensor:
+    """Numeric tensor only (for fit_numeric_bins)."""
+    numeric, _ = compute_feed_numeric_features(batch)
+    return numeric

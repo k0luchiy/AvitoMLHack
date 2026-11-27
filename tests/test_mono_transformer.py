@@ -1,11 +1,13 @@
-"""Synthetic coverage of the mono-transformer and its short-term memory."""
+"""Synthetic coverage of the mono-transformer, losses, and neural data pipeline."""
+import json
+
 import numpy as np
+import polars as pl
 import pytest
 
 torch = pytest.importorskip("torch")
 
-from avito_rank.nn.mono_transformer import MonoTransformerRanker
-from avito_rank.nn.neuromorphic import NeuromorphicSTM, SpikeFn
+from avito_rank.nn.mono_transformer import MonoTransformerRanker  # noqa: E402
 
 
 def batch(batch_size=2, candidates=4, history=5):
@@ -44,12 +46,10 @@ def padded_batch(original, extra_candidates=3, extra_history=4):
     return result
 
 
-@pytest.mark.parametrize("use_neuromorphic", [False, True])
 @pytest.mark.parametrize("history", [0, 4])
-def test_empty_history_and_missing_embeddings_are_finite(use_neuromorphic, history):
+def test_empty_history_and_missing_embeddings_are_finite(history):
     torch.manual_seed(1)
-    model = MonoTransformerRanker(width=16, layers=1, heads=2, dropout=0,
-                                  use_neuromorphic=use_neuromorphic)
+    model = MonoTransformerRanker(width=16, layers=1, heads=2, dropout=0)
     inputs = batch(history=history)
     inputs["h_missing"].fill_(1)
     inputs["h_emb"].zero_()
@@ -61,11 +61,9 @@ def test_empty_history_and_missing_embeddings_are_finite(use_neuromorphic, histo
     assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
 
 
-@pytest.mark.parametrize("use_neuromorphic", [False, True])
-def test_padding_and_candidate_permutation(use_neuromorphic):
+def test_padding_and_candidate_permutation():
     torch.manual_seed(8)
-    model = MonoTransformerRanker(width=16, layers=1, heads=2, dropout=0, top_k_events=3,
-                                  use_neuromorphic=use_neuromorphic).eval()
+    model = MonoTransformerRanker(width=16, layers=1, heads=2, dropout=0).eval()
     inputs = batch()
     indices = torch.tensor([2, 0, 3, 1])
     permuted = {key: value[:, indices] if key.startswith("c_") or key in ("floats", "category")
@@ -84,64 +82,13 @@ def test_padding_and_candidate_permutation(use_neuromorphic):
 
 def test_optional_branches_preserve_initial_shared_weights():
     torch.manual_seed(102)
-    raw = MonoTransformerRanker(width=16, layers=1, heads=2, use_neuromorphic=False)
+    raw = MonoTransformerRanker(width=16, layers=1, heads=2)
     after_raw = torch.rand(1)
     torch.manual_seed(102)
     hybrid = MonoTransformerRanker(width=16, layers=1, heads=2, tabular_features=2)
     for name, value in raw.state_dict().items():
         torch.testing.assert_close(hybrid.state_dict()[name], value, atol=0, rtol=0)
     torch.testing.assert_close(torch.rand(1), after_raw, atol=0, rtol=0)
-
-
-def test_stm_padding_and_chronological_order():
-    torch.manual_seed(3)
-    stm = NeuromorphicSTM(width=8, slots=2, soft_reset=False).eval()
-    # Equal drive and constant decay make recency observable in the final membrane.
-    with torch.no_grad():
-        stm.input_projection.weight.copy_(torch.eye(8))
-        stm.input_projection.bias.zero_()
-        stm.log_tau_base.fill_(torch.logit(torch.tensor(0.6)))
-        stm.slot_projection.weight.zero_()
-        stm.slot_projection.bias.zero_()
-        stm.slot_projection.weight[:8, :8].copy_(torch.eye(8))
-    event = torch.ones(1, 1, 8)
-    zero = torch.zeros_like(event)
-    mask = torch.zeros(1, 2, dtype=torch.bool)
-    recent, _ = stm(torch.cat([event, zero], 1), mask)
-    older, _ = stm(torch.cat([zero, event], 1), mask)
-    assert recent[0, 0].norm() > older[0, 0].norm()
-    padded, _ = stm(torch.cat([event, zero, zero], 1), torch.tensor([[False, False, True]]))
-    torch.testing.assert_close(recent, padded)
-
-
-def test_surrogate_spike_and_stm_gradients():
-    x = torch.tensor([-2.0, 0.0, 2.0], requires_grad=True)
-    SpikeFn.apply(x).sum().backward()
-    assert (x.grad > 0).all()
-    torch.manual_seed(2)
-    stm = NeuromorphicSTM(width=8, slots=2, top_k_events=2)
-    with torch.no_grad():
-        stm.log_threshold.fill_(-5)
-        stm.input_projection.bias.fill_(2)
-    events = torch.randn(2, 4, 8, requires_grad=True)
-    tokens, _ = stm(events, torch.zeros(2, 4, dtype=torch.bool))
-    tokens.square().sum().backward()
-    for name, parameter in stm.named_parameters():
-        assert parameter.grad is not None, name
-        assert torch.isfinite(parameter.grad).all(), name
-        assert parameter.grad.abs().sum() > 0, name
-
-
-def test_stm_event_selection_with_tied_salience_is_invariant_to_padding():
-    stm = NeuromorphicSTM(width=4, slots=2, top_k_events=2)
-    with torch.no_grad():
-        stm.input_projection.weight.zero_()
-        stm.input_projection.bias.zero_()
-    events = torch.arange(20, dtype=torch.float32).reshape(1, 5, 4)
-    original, _ = stm(events, torch.zeros(1, 5, dtype=torch.bool))
-    padded = torch.cat([events, torch.full((1, 1, 4), torch.nan)], 1)
-    padded, _ = stm(padded, torch.tensor([[False] * 5 + [True]]))
-    torch.testing.assert_close(original, padded)
 
 
 def test_mlflow_accepts_nn_configuration():
@@ -169,8 +116,6 @@ def test_positive_only_listmle_ignores_negative_order():
 
 
 def test_train_type1_cap_preserves_other_events_and_order(tmp_path, monkeypatch):
-    import polars as pl
-
     from avito_rank.loaders.embeddings import load_embeddings
     from avito_rank.nn.data import read_feeds
     from test_nn_ranker import write_split
@@ -179,7 +124,6 @@ def test_train_type1_cap_preserves_other_events_and_order(tmp_path, monkeypatch)
     load_embeddings.cache_clear()
     write_split(tmp_path, "train", feeds=8, seed=5)
     paths = sorted((tmp_path / "train" / "impressions").glob("*.parquet"))
-    # Set known event types while retaining all event arrays and their original order.
     for path in paths:
         frame = pl.read_parquet(path)
         types = [[1 if index % 3 != 1 else 2 for index in range(len(events))]
@@ -204,10 +148,8 @@ def test_train_type1_cap_preserves_other_events_and_order(tmp_path, monkeypatch)
     load_embeddings.cache_clear()
 
 
-@pytest.mark.parametrize("hybrid,astrocyte", [(False, False), (True, False), (False, True)])
-def test_mono_train_save_load_and_predict(tmp_path, monkeypatch, hybrid, astrocyte):
-    import polars as pl
-
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_mono_train_save_load_and_predict(tmp_path, monkeypatch, hybrid):
     from avito_rank.core.config import Config
     from avito_rank.loaders.embeddings import load_embeddings
     from avito_rank.training import train
@@ -234,17 +176,13 @@ def test_mono_train_save_load_and_predict(tmp_path, monkeypatch, hybrid, astrocy
         "nn": {"arch": "mono_neuromorphic", "width": 16, "layers": 1, "heads": 2,
                "max_steps": 1, "eval_every": 1, "warmup": 1, "batch_feeds": 4,
                "workers": int(hybrid), "device": "cpu", "dropout": 0, "eval_batch_feeds": 4,
-               "use_tabular": hybrid, "tabular_columns": ["h_max"] if hybrid else None,
-               "use_astrocyte": astrocyte},
+               "use_tabular": hybrid, "tabular_columns": ["h_max"] if hybrid else None},
         "hooks": [],
     })
     train(cfg)
     run = tmp_path / "work" / "runs" / "E-test-mono"
-    import json
-
     metadata = json.loads((run / "model" / "model.json").read_text())
     assert metadata["params"]["numeric_bins"]
-    assert metadata["params"]["use_astrocyte"] == astrocyte
     expected = pl.read_parquet(run / "val_pred.parquet")
     actual = predict_nn(run / "model", "val", device="cpu")
     joined = expected.join(actual.rename({"score": "again"}), on=["feed_id", "item_id"], validate="1:1")
@@ -254,8 +192,6 @@ def test_mono_train_save_load_and_predict(tmp_path, monkeypatch, hybrid, astrocy
 
 
 def test_hybrid_cache_join_preserves_keys_and_detects_missing_rows(tmp_path, monkeypatch):
-    import polars as pl
-
     from avito_rank.loaders.embeddings import load_embeddings
     from avito_rank.nn import data as nn_data
     from test_nn_ranker import write_split
@@ -297,33 +233,3 @@ def test_hybrid_rejects_leaking_columns_and_time_windows(monkeypatch):
     with pytest.raises(ValueError, match="train_from"):
         nn_data.validate_tabular_config({"extra_feature_versions": ["cf1"], "train_from": "2026-09-16"},
                                         ["cf_sum"])
-
-
-def test_astrocyte_neutral_padding_and_gradients():
-    torch.manual_seed(31)
-    plain = NeuromorphicSTM(width=8, slots=2)
-    torch.manual_seed(31)
-    astro = NeuromorphicSTM(width=8, slots=2, use_astrocyte=True)
-    events = torch.randn(2, 5, 8)
-    mask = torch.zeros(2, 5, dtype=torch.bool)
-    expected, _ = plain(events, mask)
-    actual, _ = astro(events, mask)
-    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
-
-    with torch.no_grad():
-        astro.astro_strength.fill_(0.7)
-    actual, _ = astro(events, mask)
-    assert not torch.allclose(actual, expected)
-    padded, _ = astro(torch.cat([events, torch.zeros(2, 3, 8)], dim=1),
-                      torch.cat([mask, torch.ones(2, 3, dtype=torch.bool)], dim=1))
-    torch.testing.assert_close(actual, padded)
-    actual.square().sum().backward()
-    for parameter in (astro.astro_strength, astro.astro_logit_decay):
-        assert parameter.grad is not None
-        assert torch.isfinite(parameter.grad)
-        assert parameter.grad.abs() > 0
-
-
-def test_astrocyte_requires_neuromorphic_memory():
-    with pytest.raises(ValueError, match="requires use_neuromorphic"):
-        MonoTransformerRanker(use_neuromorphic=False, use_astrocyte=True)

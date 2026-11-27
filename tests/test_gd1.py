@@ -117,3 +117,43 @@ def test_gd1_train_from_reads_manifest(tmp_path, monkeypatch):
     other.mkdir(parents=True)
     (other / "_manifest.json").write_text(json.dumps({"kind": "covis", "train_from": "2026-09-17"}))
     assert gd1_train_from("cf1") is None
+
+
+def test_nn_data_loads_gd1_via_extra_feature_versions_and_checks_holdout(tmp_path, monkeypatch):
+    from avito_rank.loaders.embeddings import load_embeddings
+    from avito_rank.nn import data as nn_data
+    from test_nn_ranker import write_split
+
+    monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "competition"))
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "work"))
+    load_embeddings.cache_clear()
+    write_split(tmp_path / "competition", "val", feeds=4, seed=9)
+    paths = sorted((tmp_path / "competition" / "val" / "impressions").glob("*.parquet"))
+
+    # Write gd1 train manifest (holdout from 2026-09-17) and val cache shards.
+    gd1_train = tmp_path / "work" / "features" / "gd1" / "train"
+    gd1_train.mkdir(parents=True)
+    (gd1_train / "_manifest.json").write_text(json.dumps({"kind": "gd1", "train_from": "2026-09-17"}))
+    gd1_val = tmp_path / "work" / "features" / "gd1" / "val"
+    gd1_val.mkdir(parents=True)
+    expected = []
+    for i, path in enumerate(paths):
+        raw = pl.read_parquet(path).select("feed_id", "item_id").explode("item_id")
+        raw = raw.with_columns((pl.col("item_id").cast(pl.Float32) / 500).alias("gd1_ch_max"))
+        expected.extend(raw["gd1_ch_max"].to_list())
+        raw.reverse().write_parquet(gd1_val / f"{i:04d}.parquet")
+
+    data_cfg = {"feature_version": "v1", "extra_feature_versions": ["gd1"], "train_from": "2026-09-17"}
+    block = nn_data.read_feeds(paths, "val", data_cfg=data_cfg, tabular_columns=["gd1_ch_max", "gd1_ch_max_rk"])
+    assert block.tabular is not None and block.tabular.shape[1] == 2
+    np.testing.assert_allclose(block.tabular[:, 0], expected)
+
+    with pytest.raises(ValueError, match="train_from"):
+        nn_data.validate_tabular_config(
+            {"feature_version": "v1", "extra_feature_versions": ["gd1"], "train_from": "2026-09-16"},
+            ["gd1_ch_max"],
+            split="train",
+        )
+    with pytest.raises(ValueError, match="kind='gd1'"):
+        nn_data.validate_tabular_config({"feature_version": "v1", "extra_feature_versions": []}, ["gd1_ch_max"])
+    load_embeddings.cache_clear()

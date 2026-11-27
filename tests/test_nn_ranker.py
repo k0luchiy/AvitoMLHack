@@ -193,15 +193,19 @@ def test_nn_config_filters_and_warns_mono_only_keys_for_decoder():
     messages = []
     sink = logger.add(messages.append, level="WARNING")
     try:
-        resolved = nn_config(Config({"nn": {"arch": "decoder", "stm_slots": 4, "ema": 0.99}}))
+        resolved = nn_config(Config({"nn": {"arch": "decoder", "history_sees_candidates": True, "ema": 0.99}}))
     finally:
         logger.remove(sink)
     assert not (set(resolved) & set(MONO_ONLY_DEFAULTS))
-    assert any("stm_slots" in m and "ema" in m for m in messages)
-    with pytest.raises(ValueError, match="mono_neuromorphic"):
-        nn_config(Config({"nn": {"arch": "decoder", "use_astrocyte": True}}))
-    with pytest.raises(ValueError, match="mono_neuromorphic"):
+    assert any("history_sees_candidates" in m and "ema" in m for m in messages)
+    with pytest.raises(ValueError, match="mono_neuromorphic, feed_graph or decoupled"):
         nn_config(Config({"nn": {"arch": "decoder", "use_tabular": True}}))
+    with pytest.raises(ValueError, match="decoder"):
+        nn_config(Config({"nn": {"arch": "decoder", "modern_block": True}}))
+    with pytest.raises(ValueError, match="mono_neuromorphic"):
+        nn_config(Config({"nn": {"arch": "mono_neuromorphic", "typed_edge_bias": True}}))
+    with pytest.raises(ValueError, match="unknown keys"):
+        nn_config(Config({"nn": {"arch": "mono_neuromorphic", "use_astrocyte": True}}))
 
 
 def test_modality_dropout_only_drops_non_empty_history_in_train_mode(data):

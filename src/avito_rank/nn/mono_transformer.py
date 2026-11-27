@@ -1,43 +1,23 @@
-"""Single-stack candidate-set transformer with optional synaptic history memory."""
+"""Single-stack candidate-set transformer."""
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .components import TabularEncoder
 from .data import FLOATS, MAX_HISTORY
 from .model import N_CATEGORY, N_SOURCE, N_TYPE
-from .neuromorphic import NeuromorphicSTM
-
-
-class TabularEncoder(nn.Module):
-    def __init__(self, features, width):
-        super().__init__()
-        self.input = nn.Sequential(nn.Linear(features * 2, width), nn.LayerNorm(width), nn.GELU())
-        self.output = nn.Linear(width, width)
-        nn.init.zeros_(self.output.weight)
-        nn.init.zeros_(self.output.bias)
-
-    def forward(self, values):
-        missing = ~torch.isfinite(values)
-        values = torch.nan_to_num(values, nan=0.0, posinf=0.0, neginf=0.0)
-        values = values.sign() * torch.log1p(values.abs())
-        return self.output(self.input(torch.cat([values, missing.float()], dim=-1)))
 
 
 class MonoTransformerRanker(nn.Module):
     def __init__(self, width=128, layers=2, heads=4, dropout=0.1,
-                 use_neuromorphic=True, history_sees_candidates=False, history_attention=True,
-                 stm_slots=8, top_k_events=0, soft_reset=True, tabular_features=0,
-                 numeric_bins=None, candidate_attention=True, use_astrocyte=False):
+                 history_sees_candidates=False, history_attention=True,
+                 tabular_features=0, numeric_bins=None, candidate_attention=True):
         super().__init__()
-        if use_astrocyte and not use_neuromorphic:
-            raise ValueError("use_astrocyte requires use_neuromorphic")
         self.width = width
         self.heads = heads
-        self.use_neuromorphic = use_neuromorphic
         self.history_sees_candidates = history_sees_candidates
         self.history_attention = history_attention
         self.candidate_attention = candidate_attention
-        self.stm_slots = stm_slots
         self.item = nn.Linear(128, width)
         self.user = nn.Linear(128, width)
         self.category = nn.Embedding(N_CATEGORY, width)
@@ -71,7 +51,6 @@ class MonoTransformerRanker(nn.Module):
         self.score = nn.Sequential(nn.Linear(width + 4, width), nn.GELU(), nn.Linear(width, 1))
         # Optional branches share the same initial transformer and data-independent RNG state.
         with torch.random.fork_rng(devices=[]):
-            self.stm = NeuromorphicSTM(width, stm_slots, top_k_events, soft_reset, use_astrocyte) if use_neuromorphic else None
             self.tabular = TabularEncoder(tabular_features, width) if tabular_features else None
 
     @staticmethod
@@ -179,14 +158,8 @@ class MonoTransformerRanker(nn.Module):
         h_tokens = (self.item(hist) + self.category((batch["h_category"] + 128).clamp(0, N_CATEGORY - 1))
                     + self.event_type(batch["h_type"].clamp(0, N_TYPE - 1))
                     + self.event_source(batch["h_source"].clamp(0, N_SOURCE - 1))
-                    + self.recency(positions) + self.missing(batch["h_missing"].long().clamp(0, 1)))
-        if self.stm is not None:
-            h_tokens, h_pad = self.stm(h_tokens, h_pad)
-            slot_count = min(self.stm_slots, h_tokens.shape[1])
-            h_tokens = torch.cat([h_tokens[:, :slot_count] + self.segment.weight[1],
-                                  h_tokens[:, slot_count:] + self.segment.weight[2]], dim=1)
-        else:
-            h_tokens = h_tokens + self.segment.weight[2]
+                    + self.recency(positions) + self.missing(batch["h_missing"].long().clamp(0, 1))
+                    + self.segment.weight[2])
         u_token = self.user(user) + self.history_length(h_len) + self.segment.weight[0]
         sequence = torch.cat([u_token[:, None], h_tokens, c_tokens], 1)
         padding = torch.cat([h_pad.new_zeros((hist.shape[0], 1)), h_pad, batch["c_pad"]], 1)
