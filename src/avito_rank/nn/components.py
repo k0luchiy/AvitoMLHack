@@ -156,16 +156,24 @@ def init_token_scales(item: nn.Linear, user: nn.Linear, embeddings) -> None:
 
 
 def _relative_feed_features(values: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
-    """In-feed deviation from mean and normalised average rank (matching Polars rank/size)."""
+    """In-feed deviation from mean and normalized average rank (matching Polars rank/size).
+
+    Rank is computed with a batched sort + searchsorted: O(C log C) per feature instead of
+    the former O(C^2) pairwise tensor. The average-rank formula is identical:
+    `(count_less + 0.5 * count_equal + 0.5) / count_valid`."""
     count = valid.sum(1, keepdim=True).clamp_min(1)
     averages = torch.where(valid, values, 0.0).sum(1, keepdim=True) / count
-    left = values[:, :, None, :]
-    right = values[:, None, :, :]
-    ranks = ((right < left).float() + 0.5 * (right == left).float()) * valid[:, None, :, :]
-    ranks = (ranks.sum(2) + 0.5) / count
+    safe = torch.nan_to_num(values, nan=0.0, posinf=0.0, neginf=0.0)
+    masked = torch.where(valid, safe, torch.inf)
+    ordered = torch.sort(masked, dim=1).values.transpose(1, 2).contiguous()  # [B, K, C]
+    probe = safe.transpose(1, 2).contiguous()                                # [B, K, C]
+    less = torch.searchsorted(ordered, probe, right=False).transpose(1, 2)
+    less_equal = torch.searchsorted(ordered, probe, right=True).transpose(1, 2)
+    ranks = (less + 0.5 * (less_equal - less) + 0.5) / count
+    ranks = torch.where(valid, ranks, 0.0)
     return torch.cat([
         torch.where(valid, values - averages, 0.0),
-        torch.where(valid, ranks, 0.0),
+        ranks,
     ], dim=-1)
 
 

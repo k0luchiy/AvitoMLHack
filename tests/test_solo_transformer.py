@@ -14,7 +14,7 @@ from avito_rank.features.item_stats import msk_timestamp  # noqa: E402
 from avito_rank.loaders.embeddings import load_embeddings  # noqa: E402
 from avito_rank.losses import HybridListwiseLambdaNDCG, LambdaNDCGLoss  # noqa: E402
 from avito_rank.nn import data as nn_data  # noqa: E402
-from avito_rank.nn.components import N_NUMERIC_FEATURES  # noqa: E402
+from avito_rank.nn.components import N_NUMERIC_FEATURES, _relative_feed_features  # noqa: E402
 from avito_rank.nn.solo_transformer import (  # noqa: E402
     AgingAwareTabularEncoder,
     SoloTransformerRanker,
@@ -41,6 +41,30 @@ def _make_solo_batch(b=2, c=6, h=8, cols=MONO_TABULAR_COLUMNS, seed=0):
                 tab[0, 0, idx] = float("nan")
         batch["tabular"] = tab
     return batch
+
+
+def test_relative_feed_features_matches_pairwise_reference():
+    torch.manual_seed(3)
+    values = torch.randn(3, 9, 4)
+    values[1, 5:, :] = float("nan")
+    valid = torch.ones(3, 9, 4, dtype=torch.bool)
+    valid[0, 6:] = False
+    valid[1, 5:] = False
+    valid[2, 2, 1] = False
+    # Force ties in one feature to exercise average-rank handling.
+    values[0, 3, 0] = values[0, 1, 0]
+
+    count = valid.sum(1, keepdim=True).clamp_min(1)
+    averages = torch.where(valid, values, 0.0).sum(1, keepdim=True) / count
+    left = values[:, :, None, :]
+    right = values[:, None, :, :]
+    ranks = ((right < left).float() + 0.5 * (right == left).float()) * valid[:, None, :, :]
+    ranks = (ranks.sum(2) + 0.5) / count
+    expected = torch.cat([
+        torch.where(valid, values - averages, 0.0),
+        torch.where(valid, ranks, 0.0),
+    ], dim=-1)
+    torch.testing.assert_close(_relative_feed_features(values, valid), expected)
 
 
 def test_solo_output_contract():
