@@ -3,12 +3,14 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from avito_rank.nn import components as components  # noqa: E402
 from avito_rank.nn.components import (  # noqa: E402
     N_CATEGORIES,
     _category_gap_features,
     _relative_feed_features,
 )
 from avito_rank.nn.solo_transformer import _feed_dm_rk  # noqa: E402
+from test_feed_graph import make_batch  # noqa: E402
 
 
 def _relative_reference(values: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
@@ -124,6 +126,38 @@ def test_category_gap_features_matches_loop_reference():
     torch.testing.assert_close(got, expected, atol=1e-6, rtol=1e-6)
     assert torch.equal(got[~valid], torch.zeros_like(got[~valid]))
     assert got[0, :, :][category[0, :] < 0].eq(0).all()
+
+
+def test_compute_feed_numeric_features_chunking_is_exact(monkeypatch):
+    batch = make_batch(b=3, c=9, h=11)
+    batch["c_missing"][0, 2] = 1.0
+    batch["h_missing"][1, 3:7] = 1.0
+    batch["floats"][2, 5, 1] = float("nan")
+
+    monkeypatch.setattr(components, "_PAIR_CHUNK", 10_000)
+    full, full_skip = components.compute_feed_numeric_features(batch)
+    monkeypatch.setattr(components, "_PAIR_CHUNK", 2)
+    chunked, chunked_skip = components.compute_feed_numeric_features(batch)
+
+    # Rank columns are discrete: a ~1e-7 matmul difference can flip an exact tie between
+    # symmetric cosine maxima, so only those columns get a half-rank tolerance.
+    rk_end = components._RK_OFFSET + len(components._CONT_INDICES)
+    raw_cols = [*range(components._RK_OFFSET), *range(rk_end, components.N_NUMERIC_FEATURES)]
+    torch.testing.assert_close(chunked[..., raw_cols], full[..., raw_cols], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(
+        chunked[..., components._RK_OFFSET:rk_end],
+        full[..., components._RK_OFFSET:rk_end],
+        atol=0.25,
+        rtol=0,
+    )
+    raw_skip = [j for j, i in enumerate(components.SKIP_INDICES)
+                if not components._RK_OFFSET <= i < rk_end]
+    rk_skip = [j for j, i in enumerate(components.SKIP_INDICES)
+               if components._RK_OFFSET <= i < rk_end]
+    torch.testing.assert_close(
+        chunked_skip[..., raw_skip], full_skip[..., raw_skip], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(
+        chunked_skip[..., rk_skip], full_skip[..., rk_skip], atol=0.25, rtol=0)
 
 
 def test_feed_dm_rk_matches_pairwise_reference():
