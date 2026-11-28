@@ -26,4 +26,5 @@ nn = dict(
     lr=6e-4,
     max_steps=200000,
     eval_every=10000,
+    save_every=10000,
 )
