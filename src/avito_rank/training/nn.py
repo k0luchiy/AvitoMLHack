@@ -42,7 +42,7 @@ SHARED_DEFAULTS = dict(
     tabular_norm="none", init_weights=None,
     lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
     eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, prefetch_factor=2,
-    device="cuda", amp=True, grad_clip=1.0, train_cap_t1=None,
+    device="cuda", amp=True, grad_clip=1.0, train_cap_t1=None, save_every=0,
 )
 MONO_ONLY_DEFAULTS = dict(
     history_sees_candidates=False, history_attention=True, use_tabular=False,
@@ -234,8 +234,8 @@ def nn_config(cfg: Config) -> dict:
         raise ValueError("nn.prefetch_factor must be positive")
     if any(params[key] < 1 for key in ("max_steps", "eval_every", "batch_feeds", "eval_batch_feeds")):
         raise ValueError("nn max_steps, eval_every, batch_feeds and eval_batch_feeds must be positive")
-    if any(params[key] < 0 for key in ("train_files", "workers")):
-        raise ValueError("nn train_files and workers must be nonnegative")
+    if any(params[key] < 0 for key in ("train_files", "workers", "save_every")):
+        raise ValueError("nn train_files, workers and save_every must be nonnegative")
     return params
 
 
@@ -559,6 +559,16 @@ def train_nn(cfg: Config) -> dict:
         hook.before_run(runner)
 
     best_state, feeds_seen, rows_seen, running = None, 0, 0, []
+
+    def save(folder: Path):
+        folder.mkdir(parents=True, exist_ok=True)
+        torch.save(best_state, folder / "model.pt")
+        meta = {"type": "nn_ranker", "params": model_params, "best_step": runner.best["step"]}
+        if full:
+            meta.update(data=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
+                        eval_batch_feeds=params["eval_batch_feeds"])
+        (folder / "model.json").write_text(json.dumps(meta, indent=1))
+
     fit_started = time.time()
     model.train()
     for step, loaded in enumerate(loader, start=1):
@@ -624,6 +634,10 @@ def train_nn(cfg: Config) -> dict:
             model.train()
             if runner.should_stop:
                 break
+        if (params["save_every"] and step % params["save_every"] == 0
+                and best_state is not None):
+            save(out / "model")
+            logger.info(f"step {step}: checkpoint saved to {out / 'model'}")
         if step >= total:
             break
 
@@ -634,15 +648,6 @@ def train_nn(cfg: Config) -> dict:
         val_frame.select("feed_id", "item_id").with_columns(
             pl.Series("probability", probability)
         ).write_parquet(out / "prob_pred.parquet")
-
-    def save(folder: Path):
-        folder.mkdir(parents=True, exist_ok=True)
-        torch.save(best_state, folder / "model.pt")
-        meta = {"type": "nn_ranker", "params": model_params, "best_step": runner.best["step"]}
-        if full:
-            meta.update(data=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
-                        eval_batch_feeds=params["eval_batch_feeds"])
-        (folder / "model.json").write_text(json.dumps(meta, indent=1))
 
     # feeds/rows: what the model has seen (with repeats over passes); n_features: raw input fields
     train_info = {"feeds": feeds_seen, "rows": rows_seen, "shards": len(files), "parameters": n_params}

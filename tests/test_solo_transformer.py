@@ -20,6 +20,7 @@ from avito_rank.nn.solo_transformer import (  # noqa: E402
     SoloTransformerRanker,
     _feed_dm_rk,
 )
+from avito_rank.training import nn as nn_training  # noqa: E402
 from avito_rank.training import train  # noqa: E402
 from avito_rank.training.nn import (  # noqa: E402
     MONO_TABULAR_COLUMNS,
@@ -563,6 +564,43 @@ def test_solo_train_phase1_phase2_numeric_bins_sync_and_gd1_support(tmp_path, mo
     restored = build_model(fine_meta["params"])
     assert isinstance(restored, SoloTransformerRanker)
     assert restored.tabular is not None and restored.tabular.columns == tuple(fine_cols)
+    load_embeddings.cache_clear()
+
+
+def test_nn_save_every_writes_checkpoint_before_finish(tmp_path, monkeypatch):
+    from test_nn_ranker import write_split
+
+    monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "competition"))
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "work"))
+    load_embeddings.cache_clear()
+    write_split(tmp_path / "competition", "train", 8, 31)
+    write_split(tmp_path / "competition", "val", 4, 32)
+
+    cfg = Config({
+        "_path": str(tmp_path / "ckpt.py"), "update_readme": False,
+        "experiment": {"id": "E-test-ckpt", "seed": 1, "baseline": ""},
+        "data": {"feature_version": "v1"},
+        "nn": {
+            "arch": "solo_transformer", "width": 8, "heads": 2, "dropout": 0.0,
+            "enc_layers": 1, "cross_layers": 1, "set_layers": 1, "num_intents": 2,
+            "pair_metrics": 2, "pair_proj_dim": 4, "pair_gates": 2,
+            "loss": "listwise_softmax", "use_tabular": False, "use_numeric_ple": False,
+            "max_steps": 2, "eval_every": 1, "save_every": 1, "warmup": 1,
+            "batch_feeds": 2, "eval_batch_feeds": 2, "workers": 0, "device": "cpu",
+        },
+        "hooks": [],
+    })
+    seen = {}
+
+    def fake_finish(cfg, out, runner, val_frame, train_info, n_features, fit_seconds, save_model, importance):
+        seen["model"] = (out / "model" / "model.pt").exists()
+        seen["meta"] = (out / "model" / "model.json").exists()
+        runner.results = {}
+        return {}
+
+    monkeypatch.setattr(nn_training, "finish", fake_finish)
+    train(cfg)
+    assert seen == {"model": True, "meta": True}
     load_embeddings.cache_clear()
 
 
