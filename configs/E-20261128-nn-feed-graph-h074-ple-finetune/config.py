@@ -5,7 +5,7 @@ experiment = dict(
     hypothesis="H-074",
     owner="k0luchiy",
     seed=42,
-    baseline="E-20261128-nn-feed-graph-h074-finetune",
+    baseline="E-20261128-nn-feed-graph-v2-rich-ple",
 )
 
 # Phase 2 of the PLE-enabled H-074 chain: initialise the 256/4/8 backbone from the PLE pretrain

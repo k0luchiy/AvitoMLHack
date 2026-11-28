@@ -4,7 +4,7 @@ hypothesis: H-074     # from HYPOTHESES.md
 status: draft            # draft | running | done | failed | abandoned
 owner: k0luchiy
 created: 2026-11-28
-baseline: E-20261128-nn-feed-graph-h074-finetune
+baseline: E-20261128-nn-feed-graph-v2-rich-ple
 decision: null           # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
 val_ndcg: null           # written by tools/train.py
@@ -23,14 +23,14 @@ H-074 — двухфазный pretrain → finetune. Фаза 2: после PLE
 
 ## Что меняется
 
-Относительно `E-20261128-nn-feed-graph-h074-finetune` (no-PLE): `use_numeric_ple=True`,
-`eval_batch_feeds=64`, patience 8, `init_weights="E-20261128-nn-feed-graph-h074-ple-pretrain"`.
+Относительно one-phase `E-20261128-nn-feed-graph-v2-rich-ple`: `init_weights="E-20261128-nn-feed-graph-h074-ple-pretrain"`,
+табличная ветка на 17–19.09, `eval_batch_feeds=64`, patience 8.
 Табличная ветка, `lr=3e-4` и окно 17–19.09 сохранены.
 
 ## Критерий успеха
 
-До запуска: Δ val NDCG ≥ +0.001 к `E-20261128-nn-feed-graph-h074-finetune` (no-PLE pretrain →
-finetune) с нижней границей 95% CI > 0; дополнительно сравнение с one-phase `v2-rich-ple`.
+До запуска: Δ val NDCG ≥ +0.001 к one-phase `E-20261128-nn-feed-graph-v2-rich-ple`
+с нижней границей 95% CI > 0; это прямая проверка пользы pretrain при том же PLE.
 
 ## Результаты
 
