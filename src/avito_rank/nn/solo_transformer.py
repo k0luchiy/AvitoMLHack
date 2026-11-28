@@ -44,18 +44,17 @@ def _recency_bucket(positions: torch.Tensor) -> torch.Tensor:
 
 
 def _feed_dm_rk(values: torch.Tensor, valid: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute within-feed mean-deviation (_dm) and normalized rank (_rk) in FP32."""
+    """Compute within-feed mean-deviation (_dm) and normalized rank (_rk) in O(B * N log N)."""
     v = values.float()
     count = valid.sum(dim=1, keepdim=True).clamp_min(1).float()
     mean = torch.where(valid, v, 0.0).sum(dim=1, keepdim=True) / count
     dm = torch.where(valid, v - mean, float("nan"))
 
-    left = v[:, :, None]
-    right = v[:, None, :]
-    valid_j = valid[:, None, :]
-    less = (right < left).float() * valid_j
-    equal = (right == left).float() * valid_j
-    rank = (less.sum(dim=2) + 0.5 * equal.sum(dim=2) + 0.5) / count
+    v_masked = v.masked_fill(~valid, float("inf")).contiguous()
+    sorted_v, _ = v_masked.sort(dim=-1)
+    left_idx = torch.searchsorted(sorted_v, v_masked, right=False)
+    right_idx = torch.searchsorted(sorted_v, v_masked, right=True)
+    rank = (0.5 * (left_idx + right_idx) + 0.5) / count
     rk = torch.where(valid, rank, float("nan"))
     return dm, rk
 

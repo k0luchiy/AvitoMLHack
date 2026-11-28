@@ -156,25 +156,26 @@ def init_token_scales(item: nn.Linear, user: nn.Linear, embeddings) -> None:
 
 
 def _relative_feed_features(values: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
-    """In-feed deviation from mean and normalized average rank (matching Polars rank/size).
+    """Exact O(B * N log N * F) mean-deviation (_dm) and tie-averaged rank (_rk) in FP32.
 
-    Rank is computed with a batched sort + searchsorted: O(C log C) per feature instead of
-    the former O(C^2) pairwise tensor. The average-rank formula is identical:
-    `(count_less + 0.5 * count_equal + 0.5) / count_valid`."""
-    count = valid.sum(1, keepdim=True).clamp_min(1)
-    averages = torch.where(valid, values, 0.0).sum(1, keepdim=True) / count
-    safe = torch.nan_to_num(values, nan=0.0, posinf=0.0, neginf=0.0)
-    masked = torch.where(valid, safe, torch.inf)
-    ordered = torch.sort(masked, dim=1).values.transpose(1, 2).contiguous()  # [B, K, C]
-    probe = safe.transpose(1, 2).contiguous()                                # [B, K, C]
-    less = torch.searchsorted(ordered, probe, right=False).transpose(1, 2)
-    less_equal = torch.searchsorted(ordered, probe, right=True).transpose(1, 2)
-    ranks = (less + 0.5 * (less_equal - less) + 0.5) / count
-    ranks = torch.where(valid, ranks, 0.0)
-    return torch.cat([
-        torch.where(valid, values - averages, 0.0),
-        ranks,
-    ], dim=-1)
+    Invalid entries go to +inf at the end of each sorted row, so they never shift the
+    ranks of valid candidates. The average-rank formula is identical to the former
+    pairwise reference: `(count(< x) + 0.5 * count(== x) + 0.5) / count_valid`, because
+    `left_idx == count(< x)` and `right_idx == count(<= x)`."""
+    v = values.float()
+    count = valid.sum(dim=1, keepdim=True).clamp_min(1).float()
+    averages = torch.where(valid, v, 0.0).sum(dim=1, keepdim=True) / count
+
+    vt = v.transpose(1, 2).contiguous()  # [B, F, N]
+    valid_t = valid.transpose(1, 2)
+    vt_masked = vt.masked_fill(~valid_t, float("inf"))
+    sorted_v, _ = vt_masked.sort(dim=-1)
+
+    left_idx = torch.searchsorted(sorted_v, vt_masked, right=False)
+    right_idx = torch.searchsorted(sorted_v, vt_masked, right=True)
+    ranks_t = (0.5 * (left_idx + right_idx) + 0.5) / count.transpose(1, 2)
+    ranks = torch.where(valid, ranks_t.transpose(1, 2), 0.0)
+    return torch.cat([torch.where(valid, v - averages, 0.0), ranks], dim=-1)
 
 
 def _category_gap_features(values: torch.Tensor, valid: torch.Tensor,
