@@ -9,6 +9,10 @@ experiment = dict(
 )
 
 # HSTU pointwise attention on the fast PLE graph (typed edge bias disabled).
+# Low-memory launch: the A100 node is Slurm-memory-bound, so use fewer data-loader workers
+# to fit the free ~16 GB without waiting for a 80 GB solo/decoupled job to finish.
 nn = dict(
     pointwise="hstu",
+    workers=3,
+    prefetch_factor=1,
 )
