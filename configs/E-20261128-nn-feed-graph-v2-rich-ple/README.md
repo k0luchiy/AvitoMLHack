@@ -1,11 +1,11 @@
 ---
 id: E-20261128-nn-feed-graph-v2-rich-ple
 hypothesis: H-073     # from HYPOTHESES.md
-status: draft            # draft | running | done | failed | abandoned
+status: abandoned            # draft | running | done | failed | abandoned
 owner: k0luchiy
 created: 2026-11-28
 baseline: E-20261128-nn-feed-graph-v2-rich
-decision: null           # accepted | rejected | inconclusive
+decision: inconclusive           # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
 val_ndcg: null           # written by tools/train.py
 delta: null              # written by tools/train.py (vs baseline)
@@ -46,5 +46,8 @@ _Заполняется автоматически `tools/train.py`._
 
 ## Выводы и решение
 
-Заполняется после завершения. Отдельно фиксируем: первый eval не позже ~10k шагов,
-`step/s` и пик VRAM — чтобы подтвердить, что фикс рангов работает на реальной нагрузке.
+Run отменён: при `--mem=20G` оба PLE-конфига (rich/hstu) получили OOM на первом шаге
+(MaxRSS 17.6 GB при 6 data-loader workers), а `--mem=24G` не помещался на занятом узле.
+Конфиги заменены на `E-20261128-nn-feed-graph-v2-fast-ple` / `-fast-hstu`, где дополнительно
+выключен `typed_edge_bias` (A100: 1482 ms/шаг против 10.6 ms). Run-каталоги сохранены как
+`...__oom20g-20261128`.

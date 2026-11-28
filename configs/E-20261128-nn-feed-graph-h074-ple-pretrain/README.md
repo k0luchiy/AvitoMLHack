@@ -1,11 +1,11 @@
 ---
 id: E-20261128-nn-feed-graph-h074-ple-pretrain
 hypothesis: H-074     # from HYPOTHESES.md
-status: draft            # draft | running | done | failed | abandoned
+status: abandoned            # draft | running | done | failed | abandoned
 owner: k0luchiy
 created: 2026-11-28
 baseline: E-20261128-nn-feed-graph-h074-pretrain
-decision: null           # accepted | rejected | inconclusive
+decision: inconclusive           # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
 val_ndcg: null           # written by tools/train.py
 delta: null              # written by tools/train.py (vs baseline)
@@ -41,4 +41,6 @@ _Заполняется автоматически `tools/train.py`._
 
 ## Выводы и решение
 
-Заполняется после завершения.
+Run отменён: при `--mem=20G` и `typed_edge_bias=True` скорость была ~6.4 s/шаг
+(47 шагов за 5 минут), первый eval на 25k не успевал до лимита. Заменён на
+`E-20261128-nn-feed-graph-h074-fast-pretrain` (typed bias off, PLE on).

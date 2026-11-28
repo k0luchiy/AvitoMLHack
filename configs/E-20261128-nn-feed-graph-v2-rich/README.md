@@ -1,11 +1,11 @@
 ---
 id: E-20261128-nn-feed-graph-v2-rich
 hypothesis: H-073
-status: draft
+status: abandoned
 owner: k0luchiy
 created: 2026-11-28
 baseline: E-20261128-nn-feed-graph-v2-fixes
-decision: null
+decision: inconclusive
 public_ndcg: null
 val_ndcg: null
 delta: null
@@ -30,10 +30,11 @@ H-073 — Шаг B (`v2-rich`): добавление типизированны�
 **Это bundle из 4 факторов, а не одиночная абляция:** по отдельности они не
 разделяются в этом запуске; для атрибуции нужен отдельный конфиг с одним фактором.
 
-**Практическая поправка 28.11:** `use_numeric_ple` отключён для этого запуска — in-feed
-PLE на GPU оказался слишком медленным (процесс часами сидел в `_relative_feed_features`).
-Остаются `typed_edge_bias`, `modern_block` и `collab_row_dropout`; PLE проверим отдельно
-после оптимизации/предрасчёта.
+**Практическая поправка 28.11:** run отменён. После PLE-фикса `py-spy` и A100-бенчмарк
+показали, что оставшийся тормоз — `typed_edge_bias`: 1482 ms/шаг при `B=8, L=557` против
+10.6 ms без него (`modern_block` добавляет только ~3 ms). Конфиг остановлен на ~600 шагах
+за 40 минут и заменён на `E-20261128-nn-feed-graph-v2-fast-ple` без typed bias.
+Старый run-каталог сохранён как `...__slow-typedmodern-20261128`.
 
 ## Критерий успеха
 
