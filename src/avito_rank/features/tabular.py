@@ -115,8 +115,14 @@ def _join_extra_versions(frame: pl.DataFrame, path, extra_dirs: list) -> pl.Data
         if extra.height != frame.height:
             raise ValueError(f"{extra_path}: {extra.height} rows, main cache has {frame.height}")
         new = [c for c in extra.columns if c not in frame.columns]
-        frame = frame.join(extra.select("feed_id", "item_id", *new), on=["feed_id", "item_id"], how="left",
-                           maintain_order="left")
+        keys = ["feed_id", "item_id"]
+        # Caches for the same split are built from the same raw shards in the same order.
+        # A key join can multiply rows when a cache has duplicate candidate pairs, so use a
+        # positional hstack once the keys are verified; otherwise keep the safe key join.
+        if frame.select(keys).equals(extra.select(keys)):
+            frame = frame.hstack(extra.select(new))
+        else:
+            frame = frame.join(extra.select(*keys, *new), on=keys, how="left", maintain_order="left")
     return frame
 
 
