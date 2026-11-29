@@ -79,4 +79,4 @@ def test_runner_passes_train_positions_only_to_the_loss(tmp_path, monkeypatch):
     })
     results = train(cfg)
     assert results["n_features"] == 1 and results["val"]["ndcg"] > 0.3  # f1 is informative
-    assert (tmp_path / "runs" / "E-test-posbias" / "checkpoint" / "state.json").exists()
+    assert (tmp_path / "runs" / "E-test-posbias" / "checkpoints" / "step_000000020" / "state.json").exists()

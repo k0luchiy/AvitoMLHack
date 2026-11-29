@@ -6,8 +6,10 @@ model is trained for `num_boost_round` trees and the runner then scores truncate
 (`ntree_end=step`) every `eval_every` trees; the best step is kept (the same official val
 NDCG selection as LightGBM). Early stopping hooks stop this scan, not the training.
 """
+import copy
 import json
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -49,9 +51,12 @@ class CatBoostRanker(RankingModel):
         self.model = None
         self.best_iteration: int | None = None
 
-    def fit(self, X, y, groups, features, runner, resume_path: Path | None = None, save_every: int = 0):
+    def fit(self, X, y, groups, features, runner, resume_path: Path | None = None, save_every: int = 0,
+            keep_last: int = 2, save_best: bool = True):
         cb = _catboost()
         self.features = list(features)
+        if keep_last < 1:
+            raise ValueError("checkpoint.keep_last must be at least 1")
         start_step = 0
         current = None
         if resume_path is not None:
@@ -75,16 +80,19 @@ class CatBoostRanker(RankingModel):
         # Quantize in place before fit: the raw float copy (as large as X) is released early.
         pool.quantize(border_count=self.params.get("border_count", 254))
 
-        checkpoint_root = getattr(runner, "run_dir", None)
+        run_dir = getattr(runner, "run_dir", None)
         checkpoint_root = (
-            Path(checkpoint_root) / "checkpoint" if checkpoint_root is not None
-            else Path(tempfile.mkdtemp(prefix="catboost-checkpoint-"))
+            Path(run_dir) / "checkpoints" if run_dir is not None
+            else Path(tempfile.mkdtemp(prefix="catboost-checkpoints-"))
         )
 
-        def save_checkpoint(step, model):
-            folder = checkpoint_root
+        def save_checkpoint(step, model, kind="step"):
+            folder = checkpoint_root / f"{'best_' if kind == 'best' else ''}step_{step:09d}"
             folder.mkdir(parents=True, exist_ok=True)
             tmp = folder / "model.tmp.cbm"
+            if kind == "best" and step < model.tree_count_:
+                model = copy.deepcopy(model)
+                model.shrink(ntree_end=step)
             model.save_model(str(tmp))
             os.replace(tmp, folder / "model.cbm")
             state = {
@@ -100,6 +108,15 @@ class CatBoostRanker(RankingModel):
             if best_pred is not None:
                 np.save(folder / "best_pred.tmp.npy", best_pred)
                 os.replace(folder / "best_pred.tmp.npy", folder / "best_pred.npy")
+            if kind == "step":
+                dirs = sorted(checkpoint_root.glob("step_*"),
+                              key=lambda p: int(p.name.rsplit("_", 1)[-1]))
+                for old in dirs[:-keep_last]:
+                    shutil.rmtree(old, ignore_errors=True)
+            elif save_best:
+                for old in checkpoint_root.glob("best_step_*"):
+                    if old != folder:
+                        shutil.rmtree(old, ignore_errors=True)
 
         step = start_step
         init_model_path = (Path(resume_path) / "model.cbm") if resume_path is not None else None
@@ -117,9 +134,12 @@ class CatBoostRanker(RankingModel):
             if new_step <= step:
                 raise RuntimeError(f"catboost continuation did not advance: {step} -> {new_step}")
             step = new_step
+            previous = runner.best["step"]
             runner.evaluate(step, lambda data, model=current: self._raw_model(model, data))
+            if save_best and runner.best["step"] != previous:
+                save_checkpoint(runner.best["step"], current, kind="best")
             save_checkpoint(step, current)
-            init_model_path = checkpoint_root / "model.cbm"
+            init_model_path = checkpoint_root / f"step_{step:09d}" / "model.cbm"
             if runner.should_stop:
                 break
         del pool
@@ -127,6 +147,8 @@ class CatBoostRanker(RankingModel):
         self.best_iteration = runner.best["step"]
         if current is not None:
             save_checkpoint(step, current)
+            if save_best:
+                save_checkpoint(runner.best["step"], current, kind="best")
 
     def _raw_model(self, model, X, ntree_end=None):
         return model.predict(X, prediction_type="RawFormulaVal", ntree_end=ntree_end or 0,

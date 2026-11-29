@@ -426,23 +426,41 @@ def _plain(value):
     return value
 
 
+def _step_number(path: Path) -> int:
+    return int(path.stem.rsplit("_", 1)[-1])
+
+
+def _latest_step_checkpoint(folder: Path) -> Path | None:
+    files = sorted(folder.glob("step_*.pt"), key=_step_number)
+    return files[-1] if files else None
+
+
 def _resolve_resume_checkpoint(value: str | Path | None) -> Path | None:
-    """Resolve nn.resume_from: a .pt file, a run directory, or an experiment ID."""
+    """Resolve resume_from: a .pt file, a checkpoints/ directory, a run dir, or an experiment ID."""
     if not value:
         return None
     candidate = Path(value)
     if candidate.is_file():
         return candidate
     if candidate.is_dir():
+        nested = candidate / "checkpoints"
+        if nested.is_dir():
+            checkpoint = _latest_step_checkpoint(nested) or next(iter(sorted(nested.glob("best_step_*.pt"))), None)
+            if checkpoint is not None:
+                return checkpoint
         checkpoint = candidate / "checkpoint.pt"
         if checkpoint.exists():
             return checkpoint
-        raise FileNotFoundError(f"checkpoint.pt not found in {candidate}")
-    checkpoint = run_dir(str(value)) / "checkpoint.pt"
-    if checkpoint.exists():
+        raise FileNotFoundError(f"no step_*.pt / checkpoint.pt found in {candidate}")
+    folder = run_dir(str(value)) / "checkpoints"
+    checkpoint = _latest_step_checkpoint(folder) if folder.is_dir() else None
+    if checkpoint is None:
+        legacy = run_dir(str(value)) / "checkpoint.pt"
+        checkpoint = legacy if legacy.exists() else None
+    if checkpoint is not None:
         return checkpoint
     raise FileNotFoundError(
-        f"resume checkpoint not found for {value!r}: expected checkpoint.pt in its run directory"
+        f"resume checkpoint not found for {value!r}: expected checkpoints/step_*.pt in its run directory"
     )
 
 
@@ -508,6 +526,10 @@ def train_nn(cfg: Config) -> dict:
         validate_tabular_config(data_cfg, tabular_columns)
     checkpoint_cfg = cfg.get("checkpoint", {}) or {}
     params["save_every"] = int(checkpoint_cfg.get("save_every", params["save_every"]))
+    keep_last = int(checkpoint_cfg.get("keep_last", 2))
+    save_best = bool(checkpoint_cfg.get("save_best", True))
+    if keep_last < 1:
+        raise ValueError("checkpoint.keep_last must be at least 1")
     resume_from = checkpoint_cfg.get("resume_from", params.get("resume_from"))
     init_weights_path = _resolve_init_weights(params.get("init_weights"))
     resume_path = _resolve_resume_checkpoint(resume_from)
@@ -646,14 +668,23 @@ def train_nn(cfg: Config) -> dict:
                         eval_batch_feeds=params["eval_batch_feeds"])
         (folder / "model.json").write_text(json.dumps(meta, indent=1))
 
-    def save_checkpoint(step: int):
-        """Full resumable state: model, EMA, optimizer, step counters and best val prediction."""
+    checkpoints_dir = out / "checkpoints"
+
+    def save_checkpoint(step: int, kind: str = "step"):
+        """Full resumable state in checkpoints/{best_,}step_<NNNNNNNNN>.pt."""
+        model_state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+        ema_state = (
+            {k: v.detach().cpu() for k, v in ema.module.state_dict().items()}
+            if ema is not None else None
+        )
+        if kind == "best":
+            if best_state is None:
+                return
+            model_state = best_state
+            ema_state = best_state
         state = {
-            "model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
-            "ema": (
-                {k: v.detach().cpu() for k, v in ema.module.state_dict().items()}
-                if ema is not None else None
-            ),
+            "model": model_state,
+            "ema": ema_state,
             "optimizer": _plain(optimizer.state_dict()),
             "step": step,
             "feeds_seen": feeds_seen,
@@ -664,9 +695,19 @@ def train_nn(cfg: Config) -> dict:
             "best_pred": torch.as_tensor(runner.best_pred) if runner.best_pred is not None else None,
             "model_params": _plain(model_params),
         }
-        tmp = out / "checkpoint.tmp"
+        checkpoints_dir.mkdir(parents=True, exist_ok=True)
+        name = f"{'best_' if kind == 'best' else ''}step_{step:09d}.pt"
+        tmp = checkpoints_dir / f"{name}.tmp"
         torch.save(state, tmp)
-        os.replace(tmp, out / "checkpoint.pt")
+        os.replace(tmp, checkpoints_dir / name)
+        if kind == "step":
+            files = sorted(checkpoints_dir.glob("step_*.pt"), key=_step_number)
+            for old in files[:-keep_last]:
+                old.unlink()
+        else:
+            for old in checkpoints_dir.glob("best_step_*.pt"):
+                if old.name != name:
+                    old.unlink()
 
     fit_started = time.time()
     model.train()
@@ -730,6 +771,8 @@ def train_nn(cfg: Config) -> dict:
             ]))
             if runner.best["step"] != previous:
                 best_state = copy.deepcopy({k: v.detach().cpu() for k, v in evaluated.state_dict().items()})
+            if save_best:
+                save_checkpoint(runner.best["step"], kind="best")
             model.train()
             if runner.should_stop:
                 break
@@ -737,11 +780,13 @@ def train_nn(cfg: Config) -> dict:
             if best_state is not None:
                 save(out / "model")
             save_checkpoint(step)
-            logger.info(f"step {step}: checkpoint saved to {out}")
+            logger.info(f"step {step}: checkpoint saved to {out / 'checkpoints'}")
         if step >= total:
             break
 
     save_checkpoint(step)
+    if save_best and best_state is not None:
+        save_checkpoint(runner.best["step"], kind="best")
 
     if params["multitask"]:
         if best_state is not None:

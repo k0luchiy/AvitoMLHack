@@ -602,9 +602,14 @@ def test_nn_save_every_writes_checkpoint_before_finish(tmp_path, monkeypatch):
     train(cfg)
     assert seen == {"model": True, "meta": True}
 
-    ckpt = tmp_path / "work" / "runs" / "E-test-ckpt" / "checkpoint.pt"
+    ckpt = tmp_path / "work" / "runs" / "E-test-ckpt" / "checkpoints" / "step_000000002.pt"
     state = torch.load(ckpt, map_location="cpu", weights_only=True)
     assert state["step"] == 2 and state["optimizer"]["state"]
+    ckpt_dir = ckpt.parent
+    assert sorted(p.name for p in ckpt_dir.glob("step_*.pt")) == [
+        "step_000000001.pt", "step_000000002.pt"
+    ]
+    assert len(list(ckpt_dir.glob("best_step_*.pt"))) == 1
 
     # Extend the finished 2-step run to 4 steps without replaying steps 1-2.
     resume_cfg = Config({
@@ -623,7 +628,7 @@ def test_nn_save_every_writes_checkpoint_before_finish(tmp_path, monkeypatch):
         "hooks": [],
     })
     train(resume_cfg)
-    resumed = torch.load(tmp_path / "work" / "runs" / "E-test-ckpt-resume" / "checkpoint.pt",
+    resumed = torch.load(tmp_path / "work" / "runs" / "E-test-ckpt-resume" / "checkpoints" / "step_000000004.pt",
                          map_location="cpu", weights_only=True)
     assert resumed["step"] == 4
     log = (tmp_path / "work" / "runs" / "E-test-ckpt-resume" / "train.log").read_text()

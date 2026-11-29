@@ -42,14 +42,18 @@ def test_lgbm_resume_continues_boosting_from_checkpoint(tmp_path):
     first = LGBMRanker(PARAMS, num_boost_round=20, eval_every=10)
     runner1 = FakeRunner(tmp_path / "run1", Xval)
     first.fit(X, y, groups, ["a", "b"], runner1)
-    state = json.loads((tmp_path / "run1" / "checkpoint" / "state.json").read_text())
+    state = json.loads((tmp_path / "run1" / "checkpoints" / "step_000000020" / "state.json").read_text())
     assert state["step"] == 20
+    assert sorted(p.name for p in (tmp_path / "run1" / "checkpoints").glob("step_*")) == [
+        "step_000000010", "step_000000020"
+    ]
+    assert (tmp_path / "run1" / "checkpoints" / "best_step_000000020").exists()
 
     second = LGBMRanker(PARAMS, num_boost_round=40, eval_every=10)
     runner2 = FakeRunner(tmp_path / "run2", Xval)
     second.fit(X, y, groups, ["a", "b"], runner2,
-               resume_path=tmp_path / "run1" / "checkpoint")
-    state2 = json.loads((tmp_path / "run2" / "checkpoint" / "state.json").read_text())
+               resume_path=tmp_path / "run1" / "checkpoints" / "step_000000020")
+    state2 = json.loads((tmp_path / "run2" / "checkpoints" / "step_000000040" / "state.json").read_text())
     assert state2["step"] == 40
     assert second.booster.num_trees() == 40
     assert second.best_iteration == 40
@@ -65,13 +69,17 @@ def test_catboost_resume_continues_boosting_from_checkpoint(tmp_path):
               "random_seed": 0, "verbose": 0, "allow_writing_files": False}
     first = CatBoostRanker(params, num_boost_round=20, eval_every=10)
     first.fit(X, y, groups, ["a", "b"], FakeRunner(tmp_path / "cat1", Xval))
-    state = json.loads((tmp_path / "cat1" / "checkpoint" / "state.json").read_text())
+    state = json.loads((tmp_path / "cat1" / "checkpoints" / "step_000000020" / "state.json").read_text())
     assert state["step"] == 20
+    assert sorted(p.name for p in (tmp_path / "cat1" / "checkpoints").glob("step_*")) == [
+        "step_000000010", "step_000000020"
+    ]
+    assert (tmp_path / "cat1" / "checkpoints" / "best_step_000000020").exists()
 
     second = CatBoostRanker(params, num_boost_round=40, eval_every=10)
     second.fit(X, y, groups, ["a", "b"], FakeRunner(tmp_path / "cat2", Xval),
-               resume_path=tmp_path / "cat1" / "checkpoint")
-    state2 = json.loads((tmp_path / "cat2" / "checkpoint" / "state.json").read_text())
+               resume_path=tmp_path / "cat1" / "checkpoints" / "step_000000020")
+    state2 = json.loads((tmp_path / "cat2" / "checkpoints" / "step_000000040" / "state.json").read_text())
     assert state2["step"] == 40
     assert second.model.tree_count_ == 40
     assert second.best_iteration == 40
