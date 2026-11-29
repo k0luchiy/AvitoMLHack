@@ -15,3 +15,5 @@ data = dict(
     extra_feature_versions=["itd1"],
     train_files=0,
 )
+
+checkpoint = dict(save_every=100, keep_last=2, save_best=True)
