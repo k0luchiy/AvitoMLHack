@@ -14,12 +14,13 @@ from avito_rank.features.item_stats import msk_timestamp  # noqa: E402
 from avito_rank.loaders.embeddings import load_embeddings  # noqa: E402
 from avito_rank.losses import HybridListwiseLambdaNDCG, LambdaNDCGLoss  # noqa: E402
 from avito_rank.nn import data as nn_data  # noqa: E402
-from avito_rank.nn.components import N_NUMERIC_FEATURES  # noqa: E402
+from avito_rank.nn.components import N_NUMERIC_FEATURES, _relative_feed_features  # noqa: E402
 from avito_rank.nn.solo_transformer import (  # noqa: E402
     AgingAwareTabularEncoder,
     SoloTransformerRanker,
     _feed_dm_rk,
 )
+from avito_rank.training import nn as nn_training  # noqa: E402
 from avito_rank.training import train  # noqa: E402
 from avito_rank.training.nn import (  # noqa: E402
     MONO_TABULAR_COLUMNS,
@@ -41,6 +42,30 @@ def _make_solo_batch(b=2, c=6, h=8, cols=MONO_TABULAR_COLUMNS, seed=0):
                 tab[0, 0, idx] = float("nan")
         batch["tabular"] = tab
     return batch
+
+
+def test_relative_feed_features_matches_pairwise_reference():
+    torch.manual_seed(3)
+    values = torch.randn(3, 9, 4)
+    values[1, 5:, :] = float("nan")
+    valid = torch.ones(3, 9, 4, dtype=torch.bool)
+    valid[0, 6:] = False
+    valid[1, 5:] = False
+    valid[2, 2, 1] = False
+    # Force ties in one feature to exercise average-rank handling.
+    values[0, 3, 0] = values[0, 1, 0]
+
+    count = valid.sum(1, keepdim=True).clamp_min(1)
+    averages = torch.where(valid, values, 0.0).sum(1, keepdim=True) / count
+    left = values[:, :, None, :]
+    right = values[:, None, :, :]
+    ranks = ((right < left).float() + 0.5 * (right == left).float()) * valid[:, None, :, :]
+    ranks = (ranks.sum(2) + 0.5) / count
+    expected = torch.cat([
+        torch.where(valid, values - averages, 0.0),
+        torch.where(valid, ranks, 0.0),
+    ], dim=-1)
+    torch.testing.assert_close(_relative_feed_features(values, valid), expected)
 
 
 def test_solo_output_contract():
@@ -74,6 +99,51 @@ def test_solo_output_contract():
     logits_t, content_t = model_tab(batch_tab, return_aux=True)
     assert logits_t.shape == (2, 5) and content_t.shape == (2, 5)
     assert torch.isfinite(logits_t).all() and torch.isfinite(content_t).all()
+
+
+def test_solo_modality_dropout_zeros_user_and_floats():
+    torch.manual_seed(11)
+    batch = make_batch(b=2, c=5, h=6)
+    model = SoloTransformerRanker(
+        width=16, heads=2, dropout=0.0, enc_layers=1, cross_layers=1, set_layers=1,
+        num_intents=4, pair_metrics=2, pair_proj_dim=8, pair_gates=2, tabular_columns=None,
+        empty_hist_prob=0.0, hist_event_dropout=0.0,
+    )
+    model.train()
+    zeroed = {**batch, "user": torch.zeros_like(batch["user"]),
+              "floats": torch.zeros_like(batch["floats"])}
+    with torch.no_grad():
+        dropped = model(batch, modality_dropout=1.0)
+        expected = model(zeroed, modality_dropout=0.0)
+    torch.testing.assert_close(dropped, expected, rtol=1e-5, atol=1e-5)
+
+
+def test_modality_dropout_zeros_user_completely():
+    batch = make_batch(b=2, c=5, h=6)
+    # Feed 1 keeps a history and must be fully modality-dropped; feed 0 has h_count=0
+    # and must stay sensitive to the user vector.
+    batch["h_pad"][0] = True
+    model = SoloTransformerRanker(
+        width=16, heads=2, dropout=0.0, enc_layers=1, cross_layers=1, set_layers=1,
+        num_intents=4, pair_metrics=2, pair_proj_dim=8, pair_gates=2, tabular_columns=None,
+        empty_hist_prob=0.0, hist_event_dropout=0.0,
+    )
+    model.train()
+    other = {
+        **batch,
+        "user": torch.randn_like(batch["user"]),
+        "floats": torch.randn_like(batch["floats"]),
+    }
+    torch.manual_seed(0)
+    logits_a, aux_a = model(batch, return_aux=True, modality_dropout=1.0)
+    torch.manual_seed(0)
+    logits_b, aux_b = model(other, return_aux=True, modality_dropout=1.0)
+
+    # h_count > 0: user/floats are fully dropped, so replacing them must not matter.
+    torch.testing.assert_close(logits_a[1], logits_b[1], rtol=0.0, atol=0.0)
+    torch.testing.assert_close(aux_a[1], aux_b[1], rtol=0.0, atol=0.0)
+    # h_count == 0: the user branch is not dropped and must still change the score.
+    assert not torch.allclose(logits_a[0], logits_b[0], rtol=0.0, atol=0.0)
 
 
 def test_solo_history_zero_no_collapse_and_user_sensitivity():
@@ -494,6 +564,75 @@ def test_solo_train_phase1_phase2_numeric_bins_sync_and_gd1_support(tmp_path, mo
     restored = build_model(fine_meta["params"])
     assert isinstance(restored, SoloTransformerRanker)
     assert restored.tabular is not None and restored.tabular.columns == tuple(fine_cols)
+    load_embeddings.cache_clear()
+
+
+def test_nn_save_every_writes_checkpoint_before_finish(tmp_path, monkeypatch):
+    from test_nn_ranker import write_split
+
+    monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "competition"))
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "work"))
+    load_embeddings.cache_clear()
+    write_split(tmp_path / "competition", "train", 8, 31)
+    write_split(tmp_path / "competition", "val", 4, 32)
+
+    cfg = Config({
+        "_path": str(tmp_path / "ckpt.py"), "update_readme": False,
+        "experiment": {"id": "E-test-ckpt", "seed": 1, "baseline": ""},
+        "data": {"feature_version": "v1"},
+        "nn": {
+            "arch": "solo_transformer", "width": 8, "heads": 2, "dropout": 0.0,
+            "enc_layers": 1, "cross_layers": 1, "set_layers": 1, "num_intents": 2,
+            "pair_metrics": 2, "pair_proj_dim": 4, "pair_gates": 2,
+            "loss": "listwise_softmax", "use_tabular": False, "use_numeric_ple": False,
+            "max_steps": 2, "eval_every": 1, "save_every": 1, "warmup": 1,
+            "batch_feeds": 2, "eval_batch_feeds": 2, "workers": 0, "device": "cpu",
+        },
+        "hooks": [],
+    })
+    seen = {}
+
+    def fake_finish(cfg, out, runner, val_frame, train_info, n_features, fit_seconds, save_model, importance):
+        seen["model"] = (out / "model" / "model.pt").exists()
+        seen["meta"] = (out / "model" / "model.json").exists()
+        runner.results = {}
+        return {}
+
+    monkeypatch.setattr(nn_training, "finish", fake_finish)
+    train(cfg)
+    assert seen == {"model": True, "meta": True}
+
+    ckpt = tmp_path / "work" / "runs" / "E-test-ckpt" / "checkpoints" / "step_000000002.pt"
+    state = torch.load(ckpt, map_location="cpu", weights_only=True)
+    assert state["step"] == 2 and state["optimizer"]["state"]
+    ckpt_dir = ckpt.parent
+    assert sorted(p.name for p in ckpt_dir.glob("step_*.pt")) == [
+        "step_000000001.pt", "step_000000002.pt"
+    ]
+    assert len(list(ckpt_dir.glob("best_step_*.pt"))) == 1
+
+    # Extend the finished 2-step run to 4 steps without replaying steps 1-2.
+    resume_cfg = Config({
+        "_path": str(tmp_path / "resume.py"), "update_readme": False,
+        "experiment": {"id": "E-test-ckpt-resume", "seed": 1, "baseline": ""},
+        "data": {"feature_version": "v1"},
+        "nn": {
+            "arch": "solo_transformer", "width": 8, "heads": 2, "dropout": 0.0,
+            "enc_layers": 1, "cross_layers": 1, "set_layers": 1, "num_intents": 2,
+            "pair_metrics": 2, "pair_proj_dim": 4, "pair_gates": 2,
+            "loss": "listwise_softmax", "use_tabular": False, "use_numeric_ple": False,
+            "max_steps": 4, "eval_every": 1, "save_every": 1, "warmup": 1,
+            "batch_feeds": 2, "eval_batch_feeds": 2, "workers": 0, "device": "cpu",
+            "resume_from": "E-test-ckpt",
+        },
+        "hooks": [],
+    })
+    train(resume_cfg)
+    resumed = torch.load(tmp_path / "work" / "runs" / "E-test-ckpt-resume" / "checkpoints" / "step_000000004.pt",
+                         map_location="cpu", weights_only=True)
+    assert resumed["step"] == 4
+    log = (tmp_path / "work" / "runs" / "E-test-ckpt-resume" / "train.log").read_text()
+    assert "step 3:" in log and "step 4:" in log
     load_embeddings.cache_clear()
 
 

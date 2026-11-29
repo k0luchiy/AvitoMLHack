@@ -24,6 +24,7 @@ nn = dict(
     modality_dropout_end=0.0,
     modality_dropout_decay_frac=0.5,
     lr=6e-4,
-    max_steps=250000,
+    max_steps=200000,
     eval_every=10000,
+    save_every=10000,
 )

@@ -10,6 +10,7 @@ N_CATEGORIES = 54  # category ids 0..53
 _CONT_INDICES = tuple(range(13))
 _GAPCAT_INDICES = (0, 1, 2, 3, 4, 5, 6, 9, 10, 11)
 N_NUMERIC_FEATURES = 15 + 2 * len(_CONT_INDICES) + len(_GAPCAT_INDICES) + 4  # 55
+_PAIR_CHUNK = 64  # cap [B, N, N] / [B, N, H] intermediates at ~5 MB each
 # Skip scalars in self.score: (to_user, best, h_max_s1, h_top5_mean, cc_max) + their _rk.
 _SKIP_BASE = (5, 6, 9, 10, 11)
 _RK_OFFSET = 15 + len(_CONT_INDICES)
@@ -156,17 +157,26 @@ def init_token_scales(item: nn.Linear, user: nn.Linear, embeddings) -> None:
 
 
 def _relative_feed_features(values: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
-    """In-feed deviation from mean and normalised average rank (matching Polars rank/size)."""
-    count = valid.sum(1, keepdim=True).clamp_min(1)
-    averages = torch.where(valid, values, 0.0).sum(1, keepdim=True) / count
-    left = values[:, :, None, :]
-    right = values[:, None, :, :]
-    ranks = ((right < left).float() + 0.5 * (right == left).float()) * valid[:, None, :, :]
-    ranks = (ranks.sum(2) + 0.5) / count
-    return torch.cat([
-        torch.where(valid, values - averages, 0.0),
-        torch.where(valid, ranks, 0.0),
-    ], dim=-1)
+    """Exact O(B * N log N * F) mean-deviation (_dm) and tie-averaged rank (_rk) in FP32.
+
+    Invalid entries go to +inf at the end of each sorted row, so they never shift the
+    ranks of valid candidates. The average-rank formula is identical to the former
+    pairwise reference: `(count(< x) + 0.5 * count(== x) + 0.5) / count_valid`, because
+    `left_idx == count(< x)` and `right_idx == count(<= x)`."""
+    v = values.float()
+    count = valid.sum(dim=1, keepdim=True).clamp_min(1).float()
+    averages = torch.where(valid, v, 0.0).sum(dim=1, keepdim=True) / count
+
+    vt = v.transpose(1, 2).contiguous()  # [B, F, N]
+    valid_t = valid.transpose(1, 2)
+    vt_masked = vt.masked_fill(~valid_t, float("inf"))
+    sorted_v, _ = vt_masked.sort(dim=-1)
+
+    left_idx = torch.searchsorted(sorted_v, vt_masked, right=False)
+    right_idx = torch.searchsorted(sorted_v, vt_masked, right=True)
+    ranks_t = (0.5 * (left_idx + right_idx) + 0.5) / count.transpose(1, 2)
+    ranks = torch.where(valid, ranks_t.transpose(1, 2), 0.0)
+    return torch.cat([torch.where(valid, v - averages, 0.0), ranks], dim=-1)
 
 
 def _category_gap_features(values: torch.Tensor, valid: torch.Tensor,
@@ -209,40 +219,67 @@ def compute_feed_numeric_features(
 
         to_user = torch.where(valid_user, (cand * user[:, None, :]).sum(-1), 0.0)
 
+        c_len = c_pad.shape[1]
         h_len = hist.shape[1]
+        zeros = torch.zeros_like(to_user)
+        best = mean = recent8 = h_max_s1 = h_top5_mean = zeros
+        has_r8 = has_s1 = torch.zeros_like(valid_user)
         if h_len > 0:
-            sims = torch.einsum("bnd,bhd->bnh", cand, hist)
-            best = torch.where(valid_hist, sims.masked_fill(~valid_h_emb[:, None, :], -2.0).max(-1).values, 0.0)
-            mean = torch.where(valid_hist, (sims * valid_h_emb[:, None, :]).sum(-1) / valid_h_emb.sum(-1).clamp_min(1)[:, None], 0.0)
+            # Chunk over candidates so no [B, N, H] tensor is materialised for the whole feed.
             newest8 = (~h_pad) & ((~h_pad).cumsum(1) <= 8)
             valid_r8 = valid_h_emb & newest8
             has_r8 = valid_c_emb & valid_r8.any(-1)[:, None]
-            recent8 = torch.where(has_r8, sims.masked_fill(~valid_r8[:, None, :], -2.0).max(-1).values, 0.0)
-
             valid_s1 = valid_h_emb & (batch["h_source"] == 1)
             has_s1 = valid_c_emb & valid_s1.any(-1)[:, None]
-            h_max_s1 = torch.where(has_s1, sims.masked_fill(~valid_s1[:, None, :], -2.0).max(-1).values, 0.0)
-
             k_top = min(5, h_len)
-            top_vals, _ = sims.masked_fill(~valid_h_emb[:, None, :], -2.0).topk(k_top, dim=-1)
-            top_ok = top_vals > -1.5
-            h_top5_mean = torch.where(
-                valid_hist,
-                torch.where(top_ok, top_vals, 0.0).sum(-1) / top_ok.sum(-1).clamp_min(1),
-                0.0,
-            )
-        else:
-            zeros = torch.zeros_like(to_user)
-            best = mean = recent8 = h_max_s1 = h_top5_mean = zeros
-            has_r8 = has_s1 = torch.zeros_like(valid_user)
+            h_count = valid_h_emb.sum(-1).clamp_min(1)[:, None]
+            best = torch.empty_like(to_user)
+            mean = torch.empty_like(to_user)
+            recent8 = torch.empty_like(to_user)
+            h_max_s1 = torch.empty_like(to_user)
+            h_top5_mean = torch.empty_like(to_user)
+            for start in range(0, c_len, _PAIR_CHUNK):
+                end = min(start + _PAIR_CHUNK, c_len)
+                sims = cand[:, start:end] @ hist.transpose(1, 2)  # [B, chunk, H]
+                valid = valid_h_emb[:, None, :]
+                masked = sims.masked_fill(~valid, -2.0)
+                best[:, start:end] = torch.where(
+                    valid_hist[:, start:end], masked.max(-1).values, 0.0)
+                mean[:, start:end] = torch.where(
+                    valid_hist[:, start:end], (sims * valid).sum(-1) / h_count, 0.0)
+                recent8[:, start:end] = torch.where(
+                    has_r8[:, start:end],
+                    sims.masked_fill(~valid_r8[:, None, :], -2.0).max(-1).values,
+                    0.0,
+                )
+                h_max_s1[:, start:end] = torch.where(
+                    has_s1[:, start:end],
+                    sims.masked_fill(~valid_s1[:, None, :], -2.0).max(-1).values,
+                    0.0,
+                )
+                top_vals, _ = masked.topk(k_top, dim=-1)
+                top_ok = top_vals > -1.5
+                h_top5_mean[:, start:end] = torch.where(
+                    valid_hist[:, start:end],
+                    torch.where(top_ok, top_vals, 0.0).sum(-1) / top_ok.sum(-1).clamp_min(1),
+                    0.0,
+                )
 
-        c_len = c_pad.shape[1]
-        cc = torch.einsum("bnd,bmd->bnm", cand, cand)
+        # Candidate-candidate cosine stats in row chunks: no [B, N, N] feature-wide tensor.
         eye_c = torch.eye(c_len, dtype=torch.bool, device=device)
         other_ok = valid_c_emb[:, None, :] & ~eye_c[None, :, :]
         valid_cc = valid_c_emb & (valid_c_emb.sum(-1, keepdim=True) >= 2)
-        cc_max = torch.where(valid_cc, cc.masked_fill(~other_ok, -2.0).max(-1).values, 0.0)
-        cc_mean = torch.where(valid_cc, (cc * other_ok).sum(-1) / other_ok.sum(-1).clamp_min(1), 0.0)
+        other_count = other_ok.sum(-1).clamp_min(1)
+        cc_max = torch.empty_like(to_user)
+        cc_sum = torch.empty_like(to_user)
+        for start in range(0, c_len, _PAIR_CHUNK):
+            end = min(start + _PAIR_CHUNK, c_len)
+            sims = cand[:, start:end] @ cand.transpose(1, 2)  # [B, chunk, C]
+            pair_ok = other_ok[:, start:end]
+            cc_max[:, start:end] = sims.masked_fill(~pair_ok, -2.0).max(-1).values
+            cc_sum[:, start:end] = torch.where(pair_ok, sims, 0.0).sum(-1)
+        cc_max = torch.where(valid_cc, cc_max, 0.0)
+        cc_mean = torch.where(valid_cc, cc_sum / other_count, 0.0)
 
         cat = batch["category"]
         h_cat = batch["h_category"]

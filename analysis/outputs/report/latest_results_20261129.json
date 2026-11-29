@@ -1,0 +1,117 @@
+{
+  "pulled_at": "2026-11-29T07:33:29+05:00",
+  "source": "imm:~/w/pc/work/runs",
+  "completed": [
+    {
+      "experiment": "E-20261128-nn-feed-graph-h074-fast-finetune",
+      "val_ndcg": 0.3851,
+      "val_ndcg_at_10": 0.26207,
+      "val_ndcg_at_30": 0.33078,
+      "best_step": 50000,
+      "finished": "2026-11-29T05:02:59",
+      "train_time_sec": 30269,
+      "note": "early stop at 250k; best 50k; model saved"
+    },
+    {
+      "experiment": "E-20261128-nn-feed-graph-v2-fast-ple",
+      "val_ndcg": 0.38424,
+      "val_ndcg_at_10": 0.26117,
+      "val_ndcg_at_30": 0.3295,
+      "best_step": 150000,
+      "finished": "2026-11-28T21:42:19",
+      "train_time_sec": 27947,
+      "note": "early stop at 230k; model saved"
+    },
+    {
+      "experiment": "E-20261128-nn-feed-graph-v2-fast-hstu",
+      "val_ndcg": 0.38322,
+      "val_ndcg_at_10": 0.25957,
+      "val_ndcg_at_30": 0.32799,
+      "best_step": 150000,
+      "finished": "2026-11-28T23:53:03",
+      "train_time_sec": 32319,
+      "note": "rejected vs fast-ple; early stop at 230k; model saved"
+    },
+    {
+      "experiment": "E-20261128-nn-feed-graph-h074-fast-pretrain",
+      "val_ndcg": 0.3781,
+      "val_ndcg_at_10": 0.2537,
+      "val_ndcg_at_30": 0.3227,
+      "best_step": 200000,
+      "finished": "2026-11-28T20:36:53",
+      "train_time_sec": 24123,
+      "note": "phase 1; model saved"
+    }
+  ],
+  "live": [
+    {
+      "experiment": "E-20261129-solo-gate1",
+      "job": "21030538",
+      "step": 70000,
+      "val_ndcg": 0.38384,
+      "best_step": 70000,
+      "status": "RUNNING"
+    },
+    {
+      "experiment": "E-20261129-solo-gate2",
+      "job": "21030539",
+      "step": 60000,
+      "val_ndcg": 0.38408,
+      "best_val_ndcg": 0.38418,
+      "best_step": 50000,
+      "status": "RUNNING"
+    },
+    {
+      "experiment": "E-20261129-solo-pretrain",
+      "job": "21030723",
+      "step": 50000,
+      "val_ndcg": 0.38065,
+      "best_step": 50000,
+      "status": "RUNNING",
+      "note": "checkpoint saved at 50k"
+    }
+  ],
+  "lost_timeout": [
+    {
+      "experiment": "E-20261128-nn-decoupled-v1",
+      "job": "21029778",
+      "state": "TIMEOUT",
+      "elapsed": "10:00:27",
+      "val_ndcg": 0.38517,
+      "best_step": 210000,
+      "note": "no results.json/model.pt; old code without checkpoints"
+    },
+    {
+      "experiment": "E-20261129-solo-gate1__timeout10h-20261128",
+      "job": "21029779",
+      "state": "TIMEOUT",
+      "elapsed": "10:00:27",
+      "val_ndcg": 0.38384,
+      "best_step": 70000,
+      "note": "old launch; no checkpoint"
+    },
+    {
+      "experiment": "E-20261129-solo-gate2__timeout10h-20261128",
+      "job": "21029780",
+      "state": "TIMEOUT",
+      "elapsed": "10:00:27",
+      "val_ndcg": 0.38285,
+      "best_step": 70000,
+      "note": "old launch; no checkpoint"
+    },
+    {
+      "experiment": "E-20261129-solo-pretrain__timeout12h-20261129",
+      "job": "21029781",
+      "state": "TIMEOUT",
+      "elapsed": "12:00:06",
+      "val_ndcg": 0.38168,
+      "best_step": 80000,
+      "note": "old launch; no checkpoint"
+    }
+  ],
+  "best_overall": {
+    "experiment": "E-20261128-stage2-blend-fg500k",
+    "val_ndcg": 0.38626,
+    "note": "older blend/stage2; new models not blended yet"
+  }
+}

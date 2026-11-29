@@ -74,7 +74,9 @@ def test_runner_passes_train_positions_only_to_the_loss(tmp_path, monkeypatch):
         "data": {"feature_version": "t", "context": False, "neg_per_feed": 0},
         "model": {"type": "lgbm_ranker", "num_boost_round": 20, "eval_every": 10, "position_max": 10,
                   "params": PARAMS},
+        "checkpoint": {"save_every": 10},
         "hooks": [{"type": "logger"}],
     })
     results = train(cfg)
     assert results["n_features"] == 1 and results["val"]["ndcg"] > 0.3  # f1 is informative
+    assert (tmp_path / "runs" / "E-test-posbias" / "checkpoints" / "step_000000020" / "state.json").exists()

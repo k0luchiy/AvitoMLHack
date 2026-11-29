@@ -140,6 +140,48 @@ def prepare_run(cfg: Config) -> tuple[Path, int, int]:
     return out, sink, seed
 
 
+def _latest_checkpoint_dir(folder: Path) -> Path | None:
+    dirs = sorted(
+        (p for p in folder.glob("step_*") if (p / "state.json").exists()),
+        key=lambda p: int(p.name.rsplit("_", 1)[-1]),
+    )
+    if dirs:
+        return dirs[-1]
+    best = sorted(
+        (p for p in folder.glob("best_step_*") if (p / "state.json").exists()),
+        key=lambda p: int(p.name.rsplit("_", 1)[-1]),
+    )
+    return best[-1] if best else None
+
+
+def _resolve_checkpoint_dir(value: str | Path | None) -> Path | None:
+    """Resolve a resume checkpoint directory from a path, run directory or experiment ID."""
+    if not value:
+        return None
+    candidate = Path(value)
+    if candidate.is_dir():
+        if (candidate / "state.json").exists():
+            return candidate
+        for name in ("checkpoints", "checkpoint"):
+            nested = candidate / name
+            if nested.is_dir():
+                found = _latest_checkpoint_dir(nested)
+                if found is not None:
+                    return found
+    if candidate.is_file() and candidate.name == "state.json":
+        return candidate.parent
+    nested = run_dir(str(value)) / "checkpoints"
+    found = _latest_checkpoint_dir(nested) if nested.is_dir() else None
+    if found is not None:
+        return found
+    legacy = run_dir(str(value)) / "checkpoint"
+    if (legacy / "state.json").exists():
+        return legacy
+    raise FileNotFoundError(
+        f"resume checkpoint not found for {value!r}: expected checkpoints/step_*/state.json in its run directory"
+    )
+
+
 def _group_sizes(feed: np.ndarray) -> np.ndarray:
     """Sizes of consecutive row runs in an array sorted by feed."""
     if len(feed) == 0:
@@ -226,8 +268,20 @@ def train(cfg: Config) -> dict:
     X, y, groups = train_table.X, train_table.y, train_table.groups
     train_info = {"rows": len(y), "feeds": len(groups), "positives": int(y.sum())}
     model = MODELS.build(cfg.model)
+    checkpoint_cfg = cfg.get("checkpoint", {}) or {}
+    resume_dir = _resolve_checkpoint_dir(checkpoint_cfg.get("resume_from"))
+    if resume_dir is not None and not getattr(model, "supports_resume", False):
+        raise ValueError(f"{type(model).__name__} does not support checkpoint resume")
     # Position-unbiased loss: shown position of train rows feeds only the gradients, never X (AGENTS.md §8).
     fit_kwargs = {"position": train_table.frame["pos"].to_numpy()} if getattr(model, "needs_position", False) else {}
+    if getattr(model, "supports_resume", False):
+        keep_last = int(checkpoint_cfg.get("keep_last", 2))
+        if keep_last < 1:
+            raise ValueError("checkpoint.keep_last must be at least 1")
+        fit_kwargs["resume_path"] = resume_dir
+        fit_kwargs["save_every"] = int(checkpoint_cfg.get("save_every", 0))
+        fit_kwargs["keep_last"] = keep_last
+        fit_kwargs["save_best"] = bool(checkpoint_cfg.get("save_best", True))
     if mode := cfg.data.get("feed_weight"):
         if not getattr(model, "supports_weights", False):
             raise ValueError(f"data.feed_weight={mode!r} is not supported by {type(model).__name__}")

@@ -14,6 +14,11 @@ experiment = dict(
 nn = dict(
     typed_edge_bias=True,
     modern_block=True,
-    use_numeric_ple=True,
+    use_numeric_ple=False,  # in-feed PLE is too slow on GPU; tabular log1p remains
     collab_row_dropout=0.2,
+    train_files=0,
+    workers=6,
+    attention_budget=1_800_000,
+    max_steps=350000,
+    eval_every=10000,
 )

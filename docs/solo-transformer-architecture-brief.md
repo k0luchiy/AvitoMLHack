@@ -164,6 +164,7 @@ flowchart LR
   - `v2-tabnorm`: чисто 1 фактор — `tabular_norm="log1p"` на `300k` шагах.
   - Step A (`v2-fixes`, **`621,337`** params): + `fix_init=True` (`_one_hot`, `0.25/0.05`, `EMA`, `no_decay`, `betas=(0.9, 0.98)`, `budget=1M`). Local GPU CUDA smoke (`2` шарда, 4 шага) проверен.
   - Step B (`v2-rich`, **`962,061`** params): + `typed_edge_bias`, `modern_block`, `use_numeric_ple`, `collab_row_dropout=0.2`. Smoke `0.31048`.
+    - **GPU-предупреждение (28.11):** `typed_edge_bias=True` материализует `[B, L, L, heads]` int64-gather + scatter в backward. На A100 (`B=8, L=557`) это **1482 ms/шаг** против **10.6 ms** без него; `modern_block` добавляет только ~3 ms. До оптимизации bias запускать графы с `typed_edge_bias=False` (`E-20261128-nn-feed-graph-v2-fast-ple`).
   - Step C (`H-074` pretrain `256/4/8`, **`3,959,073`** params -> finetune **`4,032,801`** params): претрейн контента `200k` шагов на `2.39M` лент (`< 2026-09-17`, `lr=5e-4`) -> дообучение `300k` шагов на `17–19.09` (`lr=3e-4`, `init_weights` `strict=False`, при прохождении `gd1` гейта + `GD1_COLUMNS`). Smoke `0.31811 -> 0.33093`.
   - Step D (`v2-hstu`, **`962,061`** params): проверка `pointwise="hstu"` vs `"softmax"` на срезе `101-300`. Smoke `0.31492`.
 

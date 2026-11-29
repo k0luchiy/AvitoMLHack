@@ -10,7 +10,7 @@ experiment = dict(
     baseline="E-20261127-nn-feed-graph-500k",
 )
 
-# Gate 1 (100k ablation on 17-19.09): SoloTransformerRanker with ListwiseSoftmax & softmax attention.
+# Gate 1 (200k ablation on 17-19.09): SoloTransformerRanker with ListwiseSoftmax & softmax attention.
 data = dict(
     train_files=0,
     train_from="2026-09-17",
@@ -51,8 +51,8 @@ nn = dict(
     eval_batch_feeds=64,
     attention_budget=2_000_000,
     train_cap_t1=105,
-    max_steps=100000,
-    eval_every=5000,
+    max_steps=200000,
+    eval_every=10000,
     ema=0.9995,
     betas=(0.9, 0.98),
     neg_per_feed=0,

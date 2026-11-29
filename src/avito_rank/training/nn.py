@@ -8,6 +8,7 @@ bootstrap against the baseline and the README block come from `runner.finish`.
 """
 import copy
 import json
+import os
 import time
 from pathlib import Path
 
@@ -42,7 +43,8 @@ SHARED_DEFAULTS = dict(
     tabular_norm="none", init_weights=None,
     lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
     eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, prefetch_factor=2,
-    device="cuda", amp=True, grad_clip=1.0, train_cap_t1=None,
+    device="cuda", amp=True, grad_clip=1.0, train_cap_t1=None, save_every=10000,
+    resume_from=None,
 )
 MONO_ONLY_DEFAULTS = dict(
     history_sees_candidates=False, history_attention=True, use_tabular=False,
@@ -234,8 +236,8 @@ def nn_config(cfg: Config) -> dict:
         raise ValueError("nn.prefetch_factor must be positive")
     if any(params[key] < 1 for key in ("max_steps", "eval_every", "batch_feeds", "eval_batch_feeds")):
         raise ValueError("nn max_steps, eval_every, batch_feeds and eval_batch_feeds must be positive")
-    if any(params[key] < 0 for key in ("train_files", "workers")):
-        raise ValueError("nn train_files and workers must be nonnegative")
+    if any(params[key] < 0 for key in ("train_files", "workers", "save_every")):
+        raise ValueError("nn train_files, workers and save_every must be nonnegative")
     return params
 
 
@@ -411,6 +413,57 @@ def _resolve_init_weights(value: str | Path | None) -> Path | None:
     raise FileNotFoundError(f"init_weights checkpoint not found: {value!r}")
 
 
+def _plain(value):
+    """Convert numpy scalars/arrays recursively so checkpoints load with weights_only=True."""
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, (np.floating, np.integer)):
+        return value.item()
+    return value
+
+
+def _step_number(path: Path) -> int:
+    return int(path.stem.rsplit("_", 1)[-1])
+
+
+def _latest_step_checkpoint(folder: Path) -> Path | None:
+    files = sorted(folder.glob("step_*.pt"), key=_step_number)
+    return files[-1] if files else None
+
+
+def _resolve_resume_checkpoint(value: str | Path | None) -> Path | None:
+    """Resolve resume_from: a .pt file, a checkpoints/ directory, a run dir, or an experiment ID."""
+    if not value:
+        return None
+    candidate = Path(value)
+    if candidate.is_file():
+        return candidate
+    if candidate.is_dir():
+        nested = candidate / "checkpoints"
+        if nested.is_dir():
+            checkpoint = _latest_step_checkpoint(nested) or next(iter(sorted(nested.glob("best_step_*.pt"))), None)
+            if checkpoint is not None:
+                return checkpoint
+        checkpoint = candidate / "checkpoint.pt"
+        if checkpoint.exists():
+            return checkpoint
+        raise FileNotFoundError(f"no step_*.pt / checkpoint.pt found in {candidate}")
+    folder = run_dir(str(value)) / "checkpoints"
+    checkpoint = _latest_step_checkpoint(folder) if folder.is_dir() else None
+    if checkpoint is None:
+        legacy = run_dir(str(value)) / "checkpoint.pt"
+        checkpoint = legacy if legacy.exists() else None
+    if checkpoint is not None:
+        return checkpoint
+    raise FileNotFoundError(
+        f"resume checkpoint not found for {value!r}: expected checkpoints/step_*.pt in its run directory"
+    )
+
+
 _NO_DECAY_NAMES = (
     "bias_cos", "bias_cat", "bias_recency", "bias_type", "bias_source",
     "set_center_scale", "log_tau", "thresholds", "slots",
@@ -471,7 +524,20 @@ def train_nn(cfg: Config) -> dict:
     data_cfg = cfg.data.to_dict() if full else None
     if tabular_columns:
         validate_tabular_config(data_cfg, tabular_columns)
+    checkpoint_cfg = cfg.get("checkpoint", {}) or {}
+    params["save_every"] = int(checkpoint_cfg.get("save_every", params["save_every"]))
+    keep_last = int(checkpoint_cfg.get("keep_last", 2))
+    save_best = bool(checkpoint_cfg.get("save_best", True))
+    if keep_last < 1:
+        raise ValueError("checkpoint.keep_last must be at least 1")
+    resume_from = checkpoint_cfg.get("resume_from", params.get("resume_from"))
     init_weights_path = _resolve_init_weights(params.get("init_weights"))
+    resume_path = _resolve_resume_checkpoint(resume_from)
+    if init_weights_path is not None and resume_path is not None:
+        raise ValueError("nn.init_weights and resume_from are mutually exclusive")
+    resume_state = (
+        torch.load(resume_path, map_location="cpu", weights_only=True) if resume_path is not None else None
+    )
     files = impression_files("train")
     if params["train_files"]:
         files = files[: params["train_files"]]
@@ -525,6 +591,10 @@ def train_nn(cfg: Config) -> dict:
                 candidate_bins = pre_meta.get("params", {}).get("numeric_bins")
                 if candidate_bins and len(candidate_bins) == N_NUMERIC_FEATURES:
                     pre_bins = candidate_bins
+            if resume_state is not None:
+                candidate_bins = resume_state.get("model_params", {}).get("numeric_bins")
+                if candidate_bins and len(candidate_bins) == N_NUMERIC_FEATURES:
+                    pre_bins = candidate_bins
             model_params["numeric_bins"] = pre_bins or fit_numeric_bins(
                 files, data_cfg, train_cap_t1, seed, value_fn=feed_numeric_values, unique_bins=False,
             )
@@ -543,7 +613,34 @@ def train_nn(cfg: Config) -> dict:
     ema = AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(params["ema"])) if use_ema else None
     loss_fn = LOSSES.build({"type": params["loss"]})
     optimizer = optimizer_for(model, params, full)
+    base_lrs = [group["lr"] for group in optimizer.param_groups]
+
+    start_step, feeds_seen, rows_seen, best_state = 0, 0, 0, None
+    if resume_state is not None:
+        model.load_state_dict(resume_state["model"])
+        if ema is not None and resume_state.get("ema") is not None:
+            ema.module.load_state_dict(resume_state["ema"])
+        optimizer.load_state_dict(resume_state["optimizer"])
+        # Re-apply the current config's base LR: the new schedule may have a different
+        # total budget (e.g. extend 100k -> 200k), so the checkpoint's last LR is not a base.
+        for group, base_lr in zip(optimizer.param_groups, base_lrs):
+            group["lr"] = base_lr
+            group["initial_lr"] = base_lr
+        start_step = int(resume_state["step"])
+        feeds_seen = int(resume_state.get("feeds_seen", 0))
+        rows_seen = int(resume_state.get("rows_seen", 0))
+        if resume_state.get("best"):
+            runner.best = resume_state["best"]
+        runner.evals_since_best = int(resume_state.get("evals_since_best", 0))
+        best_state = resume_state.get("best_state")
+        best_pred = resume_state.get("best_pred")
+        if best_pred is not None:
+            runner.best_pred = best_pred.cpu().numpy() if torch.is_tensor(best_pred) else np.asarray(best_pred)
+        logger.info(f"resume_from {resume_path}: step {start_step}, feeds {feeds_seen}, rows {rows_seen}")
+
     total = params["max_steps"]
+    if start_step >= total:
+        raise ValueError(f"nn.resume_from step {start_step} >= nn.max_steps {total}")
     warmup = max(1, params["warmup"])
 
     def lr_lambda(step):  # linear warmup, cosine decay to 5%
@@ -552,16 +649,69 @@ def train_nn(cfg: Config) -> dict:
         progress = min(1.0, (step - warmup) / max(1, total - warmup))
         return 0.05 + 0.95 * 0.5 * (1 + np.cos(np.pi * progress))
 
-    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer, lr_lambda, last_epoch=start_step if start_step > 0 else -1
+    )
     n_params = sum(p.numel() for p in model.parameters())
     logger.info(f"nn: {n_params / 1e6:.2f}M parameters, device {device}, {len(files)} train shards, {params}")
     for hook in runner.hooks:
         hook.before_run(runner)
 
-    best_state, feeds_seen, rows_seen, running = None, 0, 0, []
+    running = []
+
+    def save(folder: Path):
+        folder.mkdir(parents=True, exist_ok=True)
+        torch.save(best_state, folder / "model.pt")
+        meta = {"type": "nn_ranker", "params": model_params, "best_step": runner.best["step"]}
+        if full:
+            meta.update(data=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
+                        eval_batch_feeds=params["eval_batch_feeds"])
+        (folder / "model.json").write_text(json.dumps(meta, indent=1))
+
+    checkpoints_dir = out / "checkpoints"
+
+    def save_checkpoint(step: int, kind: str = "step"):
+        """Full resumable state in checkpoints/{best_,}step_<NNNNNNNNN>.pt."""
+        model_state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+        ema_state = (
+            {k: v.detach().cpu() for k, v in ema.module.state_dict().items()}
+            if ema is not None else None
+        )
+        if kind == "best":
+            if best_state is None:
+                return
+            model_state = best_state
+            ema_state = best_state
+        state = {
+            "model": model_state,
+            "ema": ema_state,
+            "optimizer": _plain(optimizer.state_dict()),
+            "step": step,
+            "feeds_seen": feeds_seen,
+            "rows_seen": rows_seen,
+            "best": _plain(runner.best),
+            "evals_since_best": runner.evals_since_best,
+            "best_state": best_state,
+            "best_pred": torch.as_tensor(runner.best_pred) if runner.best_pred is not None else None,
+            "model_params": _plain(model_params),
+        }
+        checkpoints_dir.mkdir(parents=True, exist_ok=True)
+        name = f"{'best_' if kind == 'best' else ''}step_{step:09d}.pt"
+        tmp = checkpoints_dir / f"{name}.tmp"
+        torch.save(state, tmp)
+        os.replace(tmp, checkpoints_dir / name)
+        if kind == "step":
+            files = sorted(checkpoints_dir.glob("step_*.pt"), key=_step_number)
+            for old in files[:-keep_last]:
+                old.unlink()
+        else:
+            for old in checkpoints_dir.glob("best_step_*.pt"):
+                if old.name != name:
+                    old.unlink()
+
     fit_started = time.time()
     model.train()
-    for step, loaded in enumerate(loader, start=1):
+    for step, loaded in enumerate(loader, start=start_step + 1):
         microbatches = loaded if full else [loaded]
         feed_counts = [len(batch["c_pad"]) for batch in microbatches]
         row_counts = [int((~batch["c_pad"]).sum()) for batch in microbatches]
@@ -621,11 +771,22 @@ def train_nn(cfg: Config) -> dict:
             ]))
             if runner.best["step"] != previous:
                 best_state = copy.deepcopy({k: v.detach().cpu() for k, v in evaluated.state_dict().items()})
+            if save_best:
+                save_checkpoint(runner.best["step"], kind="best")
             model.train()
             if runner.should_stop:
                 break
+        if params["save_every"] and step % params["save_every"] == 0:
+            if best_state is not None:
+                save(out / "model")
+            save_checkpoint(step)
+            logger.info(f"step {step}: checkpoint saved to {out / 'checkpoints'}")
         if step >= total:
             break
+
+    save_checkpoint(step)
+    if save_best and best_state is not None:
+        save_checkpoint(runner.best["step"], kind="best")
 
     if params["multitask"]:
         if best_state is not None:
@@ -634,15 +795,6 @@ def train_nn(cfg: Config) -> dict:
         val_frame.select("feed_id", "item_id").with_columns(
             pl.Series("probability", probability)
         ).write_parquet(out / "prob_pred.parquet")
-
-    def save(folder: Path):
-        folder.mkdir(parents=True, exist_ok=True)
-        torch.save(best_state, folder / "model.pt")
-        meta = {"type": "nn_ranker", "params": model_params, "best_step": runner.best["step"]}
-        if full:
-            meta.update(data=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
-                        eval_batch_feeds=params["eval_batch_feeds"])
-        (folder / "model.json").write_text(json.dumps(meta, indent=1))
 
     # feeds/rows: what the model has seen (with repeats over passes); n_features: raw input fields
     train_info = {"feeds": feeds_seen, "rows": rows_seen, "shards": len(files), "parameters": n_params}
