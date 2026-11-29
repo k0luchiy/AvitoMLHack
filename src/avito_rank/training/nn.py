@@ -506,10 +506,13 @@ def train_nn(cfg: Config) -> dict:
     data_cfg = cfg.data.to_dict() if full else None
     if tabular_columns:
         validate_tabular_config(data_cfg, tabular_columns)
+    checkpoint_cfg = cfg.get("checkpoint", {}) or {}
+    params["save_every"] = int(checkpoint_cfg.get("save_every", params["save_every"]))
+    resume_from = checkpoint_cfg.get("resume_from", params.get("resume_from"))
     init_weights_path = _resolve_init_weights(params.get("init_weights"))
-    resume_path = _resolve_resume_checkpoint(params.get("resume_from"))
+    resume_path = _resolve_resume_checkpoint(resume_from)
     if init_weights_path is not None and resume_path is not None:
-        raise ValueError("nn.init_weights and nn.resume_from are mutually exclusive")
+        raise ValueError("nn.init_weights and resume_from are mutually exclusive")
     resume_state = (
         torch.load(resume_path, map_location="cpu", weights_only=True) if resume_path is not None else None
     )
