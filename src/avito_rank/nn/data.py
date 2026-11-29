@@ -16,6 +16,7 @@ from ..core.paths import feature_dir
 from ..features.covis import covis_train_from
 from ..features.gd1 import COLUMNS as GD1_COLUMNS, gd1_train_from
 from ..features.item_stats import item_stats_path
+from ..features.sid import COLUMNS as SID1_COLUMNS, sid_train_from
 from ..features.tabular import _date_filter
 from ..loaders.reader import impression_files
 
@@ -35,7 +36,9 @@ V1_COLUMNS = frozenset((
     *(f"h_cnt_t{i}" for i in range(1, 11)), *(f"h_max_t{i}" for i in range(1, 11)),
     *(f"h_max_s{i}" for i in range(6)), "h_n06", "h_n08", "h_n09",
 ))
-SAFE_TABULAR_COLUMNS = V1_COLUMNS | frozenset(COLLAB_COLUMNS) | frozenset(GD1_COLUMNS) | frozenset(FLOATS)
+SAFE_TABULAR_COLUMNS = (
+    V1_COLUMNS | frozenset(COLLAB_COLUMNS) | frozenset(GD1_COLUMNS) | frozenset(SID1_COLUMNS) | frozenset(FLOATS)
+)
 
 
 @dataclass
@@ -96,13 +99,17 @@ def validate_tabular_config(data_cfg: dict, tabular_columns: list[str], split: s
     versions = data_cfg.get("extra_feature_versions") or []
     covis_cutoffs = {version: covis_train_from(version) for version in versions}
     gd1_cutoffs = {version: gd1_train_from(version) for version in versions}
-    cutoffs = {version: covis_cutoffs[version] or gd1_cutoffs[version] for version in versions}
+    sid_cutoffs = {version: sid_train_from(version) for version in versions}
+    cutoffs = {version: covis_cutoffs[version] or gd1_cutoffs[version] or sid_cutoffs[version] for version in versions}
     if any(c.removesuffix("_dm").removesuffix("_rk").startswith("cf_") for c in columns):
         if not any(covis_cutoffs.values()):
             raise ValueError("co-visitation features require a train cache manifest with train_from")
     if any(c.startswith("gd1_") for c in columns):
         if not any(gd1_cutoffs.values()):
             raise ValueError("gd1 features require a train cache manifest with kind='gd1' and train_from")
+    if any(c.startswith(("sid_", "iqp_")) for c in columns):
+        if not any(sid_cutoffs.values()):
+            raise ValueError("sid1 features require a train cache manifest with kind='sid1' and train_from")
     if split == "train":
         for version, first in cutoffs.items():
             if first and (not data_cfg.get("train_from") or data_cfg["train_from"] < first):
@@ -148,12 +155,15 @@ def _hybrid_features(paths: list[Path], feeds: pl.DataFrame, split: str,
     shard_index = {str(Path(p).resolve()): i for i, p in enumerate(impression_files(split))}
     if cached_columns:
         for version, is_extra in folders:
-            # Co-visitation and gd1 columns must come from versions whose train manifests were checked.
+            # Co-visitation, gd1 and sid1 columns must come from versions whose train manifests were checked.
             is_covis = is_extra and bool(covis_train_from(version))
             is_gd1 = is_extra and bool(gd1_train_from(version))
+            is_sid1 = is_extra and bool(sid_train_from(version))
             wanted = {
                 c for c in cached_columns
-                if (c.startswith("cf_") == is_covis) and (c.startswith("gd1_") == is_gd1)
+                if (c.startswith("cf_") == is_covis)
+                and (c.startswith("gd1_") == is_gd1)
+                and (c.startswith(("sid_", "iqp_")) == is_sid1)
             }
             if not wanted:
                 continue
