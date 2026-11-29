@@ -1,11 +1,11 @@
 ---
 id: E-20261129-lgb-covis-itd1
 hypothesis: H-067
-status: draft
+status: failed
 owner: k0luchiy
 created: 2026-11-29
 baseline: E-20261124-lgb-covis-full
-decision: null
+decision: inconclusive
 public_ndcg: null
 val_ndcg: null
 delta: null
@@ -42,4 +42,7 @@ _Заполняется автоматически `tools/train.py`._
 
 ## Выводы и решение
 
-Заполняется после завершения.
+Обучение дважды упало на этапе загрузки признаков: в кэше `itd1` для шарда 0339
+число строк не совпало с основным кэшем (`main cache has 482898`). H-067 остаётся
+открытой как unresolved; перед повторным запуском нужно починить построение кэша
+и пересобрать `features/itd1` для train.

@@ -1,15 +1,15 @@
 ---
 id: E-20261129-h074-fast-ft-v2
 hypothesis: H-074
-status: draft
+status: done
 owner: k0luchiy
 created: 2026-11-29
 baseline: E-20261128-nn-feed-graph-h074-fast-finetune
-decision: null
+decision: inconclusive
 public_ndcg: null
-val_ndcg: null
-delta: null
-delta_ci95: null
+val_ndcg: 0.38458
+delta: -0.00052
+delta_ci95: [-0.00156, 0.00054]
 ---
 
 # E-20261129-h074-fast-ft-v2
@@ -34,9 +34,28 @@ H-074 — H-074 v2: finetune `FeedGraph 256×4` с дифференциальн�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-29T14:26:24, commit `unknown`, артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261129-h074-fast-ft-v2`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.38458** |
+| val NDCG@10 | 0.26203 |
+| val NDCG@30 | 0.33015 |
+| лучший шаг | 100000 |
+| train: лент / строк | 4,752,394 / 370,371,869 |
+| признаков | 26 |
+| время обучения, с | 20475 |
+| Δ к `E-20261128-nn-feed-graph-h074-fast-finetune` (95% CI) | -0.00052 [-0.00156, +0.00054] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5850 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4245 (3286), recall@30 0.965, miss@30 155, 51-100: 0.3465 (3138), recall@30 0.724, miss@30 1341, 101-300: 0.2807 (5306), recall@30 0.413, miss@30 6096
+- history: 0: 0.3699 (194), recall@30 0.701, miss@30 74, 1-63: 0.3981 (1760), recall@30 0.748, miss@30 666, 64-255: 0.3881 (8293), recall@30 0.712, miss@30 4533, 256: 0.3726 (4176), recall@30 0.710, miss@30 2319
+- n_pos_bin: 1: 0.3805 (10742), recall@30 0.756, miss@30 2622, 2: 0.3792 (2217), recall@30 0.647, miss@30 1563, 3: 0.3952 (726), recall@30 0.562, miss@30 954, 4+: 0.4502 (738), recall@30 0.492, miss@30 2453
 <!-- results:end -->
 
 ## Выводы и решение
 
-Заполняется после завершения.
+Завершено: **0.38458** @100k, Δ к/original h074-fast-finetune **−0.00052**
+[−0.00156, +0.00054]. `backbone_lr_mult=0.2` не улучшил прошлый best 0.38510;
+решение `inconclusive`. Дифференциальный LR замедлил набор качества, но не дал выигрыша.
