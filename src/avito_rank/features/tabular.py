@@ -20,6 +20,7 @@ from .context import add_context, add_context_gaps
 from .covis import covis_train_from
 from .gd1 import gd1_train_from
 from .item_stats import item_stats_table, msk_timestamp
+from .sid import sid_train_from
 from .user_cat_stats import user_cat_stats_table
 
 KEYS = ["feed_id", "timestamp", "user_id", "item_id"]
@@ -264,8 +265,10 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean
     if is_train:
         for version in data_cfg.get("extra_feature_versions") or []:
             covis_first = covis_train_from(version)
-            first = covis_first or gd1_train_from(version)
-            kind = "co-visitation" if covis_first else "gd1"
+            gd1_first = gd1_train_from(version)
+            sid_first = sid_train_from(version)
+            first = covis_first or gd1_first or sid_first
+            kind = "co-visitation" if covis_first else ("gd1" if gd1_first else "sid1")
             if first is None:
                 manifest_path = feature_dir(version, "train") / "_manifest.json"
                 if manifest_path.exists():
