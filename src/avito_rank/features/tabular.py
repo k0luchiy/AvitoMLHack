@@ -276,6 +276,9 @@ def load_table(split: str, data_cfg: dict, seed: int = 0, threads: int = 6, lean
                     if manifest.get("kind") == "seq":
                         first = manifest.get("train_from")
                         kind = "sequential features"
+                    elif manifest.get("kind") == "itd1":
+                        first = manifest.get("train_from")
+                        kind = "item dynamics features"
             if first and (not data_cfg.get("train_from") or data_cfg["train_from"] < first):
                 raise ValueError(f"{version}: {kind} for train rows only from {first} "
                                  f"(data.train_from={data_cfg.get('train_from')}); earlier rows are NaN")

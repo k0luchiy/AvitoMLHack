@@ -1,11 +1,11 @@
 ---
 id: E-20261125-lgb-gd1
 hypothesis: H-063
-status: draft
+status: abandoned
 owner: k0luchiy
 created: 2026-11-25
 baseline: E-20261124-lgb-covis-full
-decision: null
+decision: rejected
 public_ndcg: null
 val_ndcg: null
 delta: null
@@ -50,4 +50,9 @@ _Заполняется автоматически `tools/train.py`._
 
 ## Выводы и решение
 
-_Заполняется после запуска._
+Гейт не пройден, обучение не запускалось. `tools/diag_gd1.py` на полном val с
+готовыми `E0/E1` дал покрытие **98.4%**, но score-add z-скора `gd1_ch_max@0.10`
+ухудшил `E-20261124-lgb-covis-full`: **0.37939 → 0.37747**,
+Δ **−0.00192** [−0.00316, −0.00063], NDCG@30 **0.3235 → 0.3209**.
+Критерий гейта (Δ ≥ +0.001 и CI > 0) не выполнен, H-063 закрывается как rejected;
+кэш `gd1` в обучение не идёт.

@@ -44,7 +44,7 @@ SHARED_DEFAULTS = dict(
     lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
     eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, prefetch_factor=2,
     device="cuda", amp=True, grad_clip=1.0, train_cap_t1=None, save_every=10000,
-    resume_from=None,
+    resume_from=None, backbone_lr_mult=1.0,
 )
 MONO_ONLY_DEFAULTS = dict(
     history_sees_candidates=False, history_attention=True, use_tabular=False,
@@ -62,7 +62,7 @@ SOLO_ONLY_DEFAULTS = dict(
     num_intents=12, hybrid_hstu=False,
     cf_dropout=0.35, it_dropout=0.20, gd1_dropout=0.25,
     empty_hist_prob=0.04, hist_event_dropout=0.10,
-    aux_content_weight=0.2, backbone_lr_mult=1.0,
+    aux_content_weight=0.2,
 )
 DEFAULTS = {
     **SHARED_DEFAULTS,
@@ -234,6 +234,8 @@ def nn_config(cfg: Config) -> dict:
         raise ValueError("nn.modality_dropout_decay_frac must be in (0, 1]")
     if params["prefetch_factor"] is not None and params["prefetch_factor"] < 1:
         raise ValueError("nn.prefetch_factor must be positive")
+    if float(params["backbone_lr_mult"]) <= 0.0:
+        raise ValueError("nn.backbone_lr_mult must be positive")
     if any(params[key] < 1 for key in ("max_steps", "eval_every", "batch_feeds", "eval_batch_feeds")):
         raise ValueError("nn max_steps, eval_every, batch_feeds and eval_batch_feeds must be positive")
     if any(params[key] < 0 for key in ("train_files", "workers", "save_every")):
@@ -465,8 +467,8 @@ def _resolve_resume_checkpoint(value: str | Path | None) -> Path | None:
 
 
 _NO_DECAY_NAMES = (
-    "bias_cos", "bias_cat", "bias_recency", "bias_type", "bias_source",
-    "set_center_scale", "log_tau", "thresholds", "slots",
+    "bias_cos", "bias_cat", "bias_recency", "bias_event", "bias_source",
+    "bias_type", "set_center_scale", "log_tau", "thresholds", "slots",
 )
 _COLLAB_PREFIXES = ("tabular.", "collab_set.", "collab_norm.", "collab_head.", "coverage_gate.")
 
