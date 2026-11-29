@@ -601,6 +601,33 @@ def test_nn_save_every_writes_checkpoint_before_finish(tmp_path, monkeypatch):
     monkeypatch.setattr(nn_training, "finish", fake_finish)
     train(cfg)
     assert seen == {"model": True, "meta": True}
+
+    ckpt = tmp_path / "work" / "runs" / "E-test-ckpt" / "checkpoint.pt"
+    state = torch.load(ckpt, map_location="cpu", weights_only=True)
+    assert state["step"] == 2 and state["optimizer"]["state"]
+
+    # Extend the finished 2-step run to 4 steps without replaying steps 1-2.
+    resume_cfg = Config({
+        "_path": str(tmp_path / "resume.py"), "update_readme": False,
+        "experiment": {"id": "E-test-ckpt-resume", "seed": 1, "baseline": ""},
+        "data": {"feature_version": "v1"},
+        "nn": {
+            "arch": "solo_transformer", "width": 8, "heads": 2, "dropout": 0.0,
+            "enc_layers": 1, "cross_layers": 1, "set_layers": 1, "num_intents": 2,
+            "pair_metrics": 2, "pair_proj_dim": 4, "pair_gates": 2,
+            "loss": "listwise_softmax", "use_tabular": False, "use_numeric_ple": False,
+            "max_steps": 4, "eval_every": 1, "save_every": 1, "warmup": 1,
+            "batch_feeds": 2, "eval_batch_feeds": 2, "workers": 0, "device": "cpu",
+            "resume_from": "E-test-ckpt",
+        },
+        "hooks": [],
+    })
+    train(resume_cfg)
+    resumed = torch.load(tmp_path / "work" / "runs" / "E-test-ckpt-resume" / "checkpoint.pt",
+                         map_location="cpu", weights_only=True)
+    assert resumed["step"] == 4
+    log = (tmp_path / "work" / "runs" / "E-test-ckpt-resume" / "train.log").read_text()
+    assert "step 3:" in log and "step 4:" in log
     load_embeddings.cache_clear()
 
 
