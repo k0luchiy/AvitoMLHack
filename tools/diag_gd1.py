@@ -45,7 +45,7 @@ def main():
         z[finite] = (x[finite] - mean) / max(std, 1e-8)
     feed = frame["feed_id"].to_numpy()
     target = frame["target"].to_numpy()
-    score_a = frame["score"].to_numpy(dtype=np.float64)  # base model is already calibrated
+    score_a = frame["score"].to_numpy().astype(np.float64)  # base model is already calibrated
     score_b = score_a + args.alpha * z
     report_a, report_b = ndcg_report(feed, score_a, target), ndcg_report(feed, score_b, target)
     boot = paired_bootstrap(feed, score_a, score_b, target)
