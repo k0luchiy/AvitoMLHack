@@ -118,6 +118,17 @@ def test_feed_graph_config_and_build():
     assert model.tabular_norm == "log1p"
 
 
+def test_feed_graph_backbone_lr_mult_configures_two_groups():
+    cfg = Config({"nn": dict(arch="feed_graph", width=16, layers=1, heads=2,
+                             use_tabular=True, backbone_lr_mult=0.2)})
+    params = nn_config(cfg)
+    assert params["backbone_lr_mult"] == 0.2
+    model = build_model({k: v for k, v in params.items() if k != "arch"})
+    opt = optimizer_for(model, params, True)
+    assert len(opt.param_groups) == 2
+    assert round(opt.param_groups[1]["lr"], 6) == round(params["lr"] * 0.2, 6)
+
+
 def test_feed_graph_legacy_v1_checkpoint_compatibility():
     legacy_params = {"arch": "feed_graph", "width": 16, "layers": 2, "heads": 2, "dropout": 0.0,
                      "pointwise": False, "candidate_attention": True, "tabular_features": 3,
