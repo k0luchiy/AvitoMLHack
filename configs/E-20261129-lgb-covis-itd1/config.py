@@ -12,7 +12,7 @@ experiment = dict(
 # slope, ctr of the last 2 days, peak day). Train rows see only feeds before 15.09;
 # val/test see all train. Time holdout mirrors item_stats/cf1.
 data = dict(
-    extra_feature_versions=["itd1"],
+    extra_feature_versions=["cf1", "itd1"],
     train_files=0,
 )
 
