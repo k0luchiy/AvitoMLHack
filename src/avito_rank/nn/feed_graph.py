@@ -69,14 +69,43 @@ class GraphLayer(nn.Module):
             self.bias_cos = nn.Parameter(torch.zeros(N_TYPES * N_TYPES, heads))
             self.bias_cat = nn.Parameter(torch.zeros(N_TYPES * N_TYPES, heads))
             self.bias_recency = nn.Parameter(torch.zeros(heads))
+            # C->H edges: does the history event type/source matter, not just recency?
+            self.bias_event = nn.Parameter(torch.zeros(N_TYPE, heads))
+            self.bias_source = nn.Parameter(torch.zeros(N_SOURCE, heads))
         else:
             self.bias_cos = nn.Parameter(torch.zeros(heads))
             self.bias_cat = nn.Parameter(torch.zeros(heads))
             self.bias_recency = None
+            self.bias_event = self.bias_source = None
 
     def _edge_bias(self, cos: torch.Tensor, same: torch.Tensor,
-                   pair_type: torch.Tensor | None, recency_ch: torch.Tensor | None) -> torch.Tensor:
-        if self.typed_edge_bias:
+                   pair_type: torch.Tensor | None, recency_ch: torch.Tensor | None,
+                   type_ranges: tuple[tuple[int, int], ...] | None = None,
+                   hist_type: torch.Tensor | None = None,
+                   hist_source: torch.Tensor | None = None) -> torch.Tensor:
+        if self.typed_edge_bias and type_ranges is not None:
+            # Blockwise construction: the 16 edge types are contiguous [U|H|C|Cat] slices,
+            # so no [B, L, L] int64 gather / scatter-add is needed (that path was ~1400 ms/step).
+            bias = cos.new_zeros((cos.shape[0], self.heads, cos.shape[1], cos.shape[2]))
+            for ti, (qs, qe) in enumerate(type_ranges):
+                for tj, (ks, ke) in enumerate(type_ranges):
+                    idx = ti * N_TYPES + tj
+                    bias[:, :, qs:qe, ks:ke] = (
+                        self.bias_cos[idx].view(1, self.heads, 1, 1) * cos[:, None, qs:qe, ks:ke]
+                        + self.bias_cat[idx].view(1, self.heads, 1, 1) * same[:, None, qs:qe, ks:ke]
+                    )
+            if recency_ch is not None:
+                bias = bias + self.bias_recency[None, :, None, None] * recency_ch[:, None]
+            c0, c1 = type_ranges[CANDIDATE]
+            h0, h1 = type_ranges[HISTORY]
+            if hist_type is not None:
+                event = self.bias_event[hist_type.long().clamp(0, N_TYPE - 1)].transpose(1, 2)
+                bias[:, :, c0:c1, h0:h1] = bias[:, :, c0:c1, h0:h1] + event[:, :, None, :]
+            if hist_source is not None:
+                source = self.bias_source[hist_source.long().clamp(0, N_SOURCE - 1)].transpose(1, 2)
+                bias[:, :, c0:c1, h0:h1] = bias[:, :, c0:c1, h0:h1] + source[:, :, None, :]
+            return bias
+        if self.typed_edge_bias:  # legacy path without block boundaries
             w_cos = self.bias_cos[pair_type].permute(0, 3, 1, 2)
             w_cat = self.bias_cat[pair_type].permute(0, 3, 1, 2)
             bias = w_cos * cos[:, None] + w_cat * same[:, None]
@@ -88,7 +117,9 @@ class GraphLayer(nn.Module):
 
     def forward(self, x: torch.Tensor, cos: torch.Tensor, same: torch.Tensor,
                 pair_type: torch.Tensor | None, recency_ch: torch.Tensor | None,
-                mask: torch.Tensor) -> torch.Tensor:
+                mask: torch.Tensor, type_ranges: tuple[tuple[int, int], ...] | None = None,
+                hist_type: torch.Tensor | None = None,
+                hist_source: torch.Tensor | None = None) -> torch.Tensor:
         b, length, width = x.shape
         h = self.norm1(x)
         q, k, v = self.qkv(h).chunk(3, dim=-1)
@@ -101,7 +132,8 @@ class GraphLayer(nn.Module):
         q = q.transpose(1, 2)
         k = k.transpose(1, 2)
 
-        bias = self._edge_bias(cos, same, pair_type, recency_ch)
+        bias = self._edge_bias(cos, same, pair_type, recency_ch, type_ranges,
+                               hist_type, hist_source)
 
         if self.pointwise_mode == "softmax":
             all_masked = mask.all(dim=-1, keepdim=True)
@@ -291,16 +323,22 @@ class FeedGraphRanker(nn.Module):
         mask = mask.masked_fill(padding[:, None, :, None], True)
         mask[:, :, :, 0] = torch.where(padding[:, None, :], False, mask[:, :, :, 0])
 
-        pair_type = (node_type[:, :, None] * N_TYPES + node_type[:, None, :]) if self.typed_edge_bias else None
+        type_ranges = ((0, 1), (1, 1 + h_len),
+                       (1 + h_len, 1 + h_len + c_len),
+                       (1 + h_len + c_len, x.shape[1])) if self.typed_edge_bias else None
+        pair_type = None  # blockwise typed bias does not need the [B, L, L] int64 map
+        recency_ch = None
+        hist_type = hist_source = None
         if self.typed_edge_bias and h_len > 0:
             recency_ch = cos.new_zeros(cos.shape)
             rec_norm = (torch.log1p(positions.float()) / math.log(MAX_HISTORY + 1)).masked_fill(h_pad, 0.0)
             recency_ch[:, 1 + h_len:1 + h_len + c_len, 1:1 + h_len] = rec_norm[:, None, :].expand(-1, c_len, -1)
-        else:
-            recency_ch = None
+            hist_type = batch["h_type"]
+            hist_source = batch["h_source"]
 
         for layer in self.layers:
-            x = layer(x, cos, same, pair_type, recency_ch, mask)
+            x = layer(x, cos, same, pair_type, recency_ch, mask, type_ranges,
+                      hist_type, hist_source)
         x = self.norm(x)
         candidates = x[:, 1 + h_len:1 + h_len + c_len]
         if skip_scalars is not None:

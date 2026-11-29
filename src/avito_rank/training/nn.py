@@ -467,8 +467,8 @@ def _resolve_resume_checkpoint(value: str | Path | None) -> Path | None:
 
 
 _NO_DECAY_NAMES = (
-    "bias_cos", "bias_cat", "bias_recency", "bias_type", "bias_source",
-    "set_center_scale", "log_tau", "thresholds", "slots",
+    "bias_cos", "bias_cat", "bias_recency", "bias_event", "bias_source",
+    "bias_type", "set_center_scale", "log_tau", "thresholds", "slots",
 )
 _COLLAB_PREFIXES = ("tabular.", "collab_set.", "collab_norm.", "collab_head.", "coverage_gate.")
 
