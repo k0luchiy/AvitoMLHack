@@ -11,3 +11,5 @@ experiment = dict(
 data = dict(
     extra_feature_versions=["cf1", "sid1"],
 )
+
+checkpoint = dict(save_every=100, keep_last=2, save_best=True)
