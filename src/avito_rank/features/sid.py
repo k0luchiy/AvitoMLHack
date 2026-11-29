@@ -966,7 +966,9 @@ class _SidStatsAccumulator:
             self.p2_top10_sum += np.bincount(p2_v, weights=(pos[ok2] < 10).astype(np.float64), minlength=N_P2)
 
         # Transitions (history -> clicked candidates) using fast sparse/dense outer sums per shard.
-        c_feed_rep = np.repeat(np.arange(len(c_len), dtype=np.int32), c_len)
+        # Polars length columns can be uint64; numpy.repeat needs signed repeat counts.
+        c_feed_rep = np.repeat(np.arange(len(c_len), dtype=np.int32),
+                              np.asarray(c_len).astype(np.int64, copy=False))
         click_mask = target > 0.5
         if not click_mask.any():
             return
@@ -984,7 +986,8 @@ class _SidStatsAccumulator:
         h_ht_flat = h_cat_flat * N_EVENT_TYPES + h_type_flat
 
         n_feeds = len(c_len)
-        h_feed_rep = np.repeat(np.arange(n_feeds, dtype=np.int32), h_len)
+        h_feed_rep = np.repeat(np.arange(n_feeds, dtype=np.int32),
+                              np.asarray(h_len).astype(np.int64, copy=False))
 
         # Filter to feeds that have both >=1 click and >=1 history event.
         feed_has_click = np.bincount(clicked_feeds, minlength=n_feeds) > 0
