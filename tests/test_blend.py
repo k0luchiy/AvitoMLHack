@@ -102,3 +102,20 @@ def test_blend_report_lists_members_instead_of_train_size(tmp_path):
                "slices": {}}
     text = render(results, tmp_path)
     assert "`E-a` (0.5), `E-b` (0.5)" in text and "лент / строк" not in text
+
+
+def test_blend_scores_reads_custom_pred_name_for_aged_val(work):
+    write_member(work, "E-a", np.ones(FEEDS * SIZE), split="val_aged_dummy")
+    # Write val_aged.parquet explicitly for both members.
+    n = FEEDS * SIZE
+    feed = np.repeat(np.arange(FEEDS), SIZE).astype(np.int32)
+    item = np.arange(n, dtype=np.int32)
+    pl.DataFrame({"feed_id": feed, "item_id": item, "score": np.arange(n, dtype=np.float64)}).write_parquet(
+        work / "runs" / "E-a" / "val_aged.parquet"
+    )
+    pl.DataFrame({"feed_id": feed, "item_id": item, "score": np.arange(n, dtype=np.float64) * 2.0}).write_parquet(
+        work / "runs" / "E-b" / "val_aged.parquet"
+    )
+    aged = blend_scores("val", {"members": ["E-a", "E-b"]}, pred_name="val_aged.parquet")
+    orig = blend_scores("val", {"members": ["E-a", "E-b"]})
+    assert not np.allclose(aged["score"].to_numpy(), orig["score"].to_numpy())

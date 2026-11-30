@@ -662,3 +662,72 @@ def test_solo_configs_load_and_validate():
         nn_config(Config({"nn": {"arch": "solo_transformer", "backbone_lr_mult": 0.0}}))
     with pytest.raises(ValueError, match="prefetch_factor"):
         nn_config(Config({"nn": {"arch": "solo_transformer", "prefetch_factor": 0}}))
+
+
+def test_predict_nn_and_cli_respect_aged_data_override(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from test_nn_ranker import write_split
+    from avito_rank.loaders import impression_files
+
+    monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "competition"))
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "work"))
+    load_embeddings.cache_clear()
+    write_split(tmp_path / "competition", "train", 8, 41)
+    write_split(tmp_path / "competition", "val", 4, 42)
+    for p in impression_files("train"):
+        pl.read_parquet(p).with_columns(pl.lit(msk_timestamp("2026-09-18")).alias("timestamp")).write_parquet(p)
+    val_raw = pl.read_parquet(impression_files("val")[0])
+    val_items = np.unique(np.concatenate(val_raw["item_id"].to_list())).astype(np.int32)
+
+    # Full stats cover all val items; aged stats (until_2026-09-11) leave them missing/different.
+    stats_dir = tmp_path / "work" / "item_stats"
+    stats_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"item_id": val_items, "it_n": np.full(len(val_items), 100.0, np.float32)}).write_parquet(
+        stats_dir / "full.parquet"
+    )
+    pl.DataFrame({"item_id": val_items, "it_n": np.full(len(val_items), 100.0, np.float32)}).write_parquet(
+        stats_dir / "until_2026-09-15.parquet"
+    )
+    pl.DataFrame({"item_id": val_items[:1], "it_n": np.array([1.0], np.float32)}).write_parquet(
+        stats_dir / "until_2026-09-11.parquet"
+    )
+
+    cfg = Config({
+        "_path": str(tmp_path / "cfg.py"), "update_readme": False,
+        "experiment": {"id": "E-test-aged-nn", "seed": 1, "baseline": ""},
+        "data": {"feature_version": "v1", "train_from": "2026-09-17", "item_stats": True, "item_stats_until": "2026-09-15"},
+        "nn": {
+            "arch": "solo_transformer", "width": 16, "heads": 2, "dropout": 0.0,
+            "enc_layers": 1, "cross_layers": 1, "set_layers": 1, "num_intents": 2,
+            "pair_metrics": 2, "pair_proj_dim": 4, "pair_gates": 2,
+            "loss": "listwise_softmax", "use_tabular": True, "tabular_columns": ["it_n"],
+            "use_numeric_ple": False, "max_steps": 2, "eval_every": 2, "warmup": 1,
+            "batch_feeds": 4, "eval_batch_feeds": 4, "workers": 0, "device": "cpu",
+        },
+        "hooks": [],
+    })
+    train(cfg)
+    run_dir = tmp_path / "work" / "runs" / "E-test-aged-nn"
+    # Give collab_head non-zero weights so tabular input differences affect predicted scores.
+    sd = torch.load(run_dir / "model" / "model.pt", map_location="cpu", weights_only=True)
+    for k, v in sd.items():
+        if k.startswith(("tabular.output.", "collab_head.", "coverage_gate.")):
+            sd[k] = torch.ones_like(v) * 0.25
+    torch.save(sd, run_dir / "model" / "model.pt")
+
+    cfg_path = tmp_path / "cfg.py"
+    cfg_path.write_text(
+        "\n".join(f"{k} = {cfg[k].to_dict()!r}" for k in ("experiment", "data", "nn")) + "\nhooks = []\n"
+    )
+    orig_out = tmp_path / "orig.parquet"
+    aged_out = tmp_path / "aged.parquet"
+    subprocess.run([sys.executable, str(REPO_ROOT / "tools/predict.py"), str(cfg_path),
+                    "--split", "val", "--max-shards", "1", "--output", str(orig_out)], check=True)
+    subprocess.run([sys.executable, str(REPO_ROOT / "tools/predict.py"), str(cfg_path),
+                    "--split", "val", "--max-shards", "1", "--output", str(aged_out),
+                    "--set", "data.eval_item_stats_until=2026-09-11"], check=True)
+    s_orig = pl.read_parquet(orig_out)["score"].to_numpy()
+    s_aged = pl.read_parquet(aged_out)["score"].to_numpy()
+    assert not np.allclose(s_orig, s_aged)
+    load_embeddings.cache_clear()
