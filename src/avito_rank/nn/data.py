@@ -81,8 +81,32 @@ def _flat(feeds: pl.DataFrame, col: str, lengths: np.ndarray, dtype) -> np.ndarr
     return values.to_numpy().astype(dtype)
 
 
+def train_windows(data_cfg: dict) -> list[dict]:
+    """Effective train windows: `data.train_windows` (each merged over the shared `data` keys),
+    or one global window when the list is absent. Windows are half-open [train_from, train_until)."""
+    windows = data_cfg.get("train_windows")
+    if not windows:
+        return [data_cfg]
+    shared = {key: value for key, value in data_cfg.items() if key != "train_windows"}
+    merged = [{**shared, **window} for window in windows]
+    for window in merged:
+        if not window.get("train_from"):
+            raise ValueError("data.train_windows entries require train_from")
+    spans = sorted((window["train_from"], window.get("train_until")) for window in merged)
+    for index, (start, end) in enumerate(spans):
+        if end is not None and end <= start:
+            raise ValueError(f"train window {start}..{end}: train_until must be after train_from")
+        if index and (spans[index - 1][1] is None or spans[index - 1][1] > start):
+            raise ValueError(f"train windows overlap: {spans[index - 1]} and {(start, end)}")
+    return merged
+
+
 def validate_tabular_config(data_cfg: dict, tabular_columns: list[str], split: str = "train") -> None:
     """Validate model inputs and the train-only temporal holdout before loading any shard."""
+    if split == "train" and data_cfg.get("train_windows"):
+        for window in train_windows(data_cfg):
+            validate_tabular_config(window, tabular_columns, "train")
+        return
     columns = list(tabular_columns)
     if len(columns) != len(set(columns)):
         raise ValueError("duplicate tabular columns")
@@ -219,17 +243,26 @@ def _hybrid_features(paths: list[Path], feeds: pl.DataFrame, split: str,
     return frame.select(pl.col(columns).cast(pl.Float32)).to_numpy().astype(np.float32, copy=False)
 
 
-def read_feeds(paths: list[Path], split: str, train_cap_t1: int | None = None,
-               data_cfg: dict | None = None, tabular_columns: list[str] | None = None) -> FeedBlock:
+def _embedding_table(feeds: pl.DataFrame, split: str) -> tuple[np.ndarray, np.ndarray]:
+    """Unique split-local embedding rows of a shard frame and the dense table that indexes them."""
+    c_len = feeds["item_id"].list.len().to_numpy()
+    h_len = feeds["history__item_id__embedding_idx"].list.len().to_numpy()
+    every = np.concatenate([
+        _flat(feeds, "item_id__embedding_idx", c_len, np.int64),
+        _flat(feeds, "history__item_id__embedding_idx", h_len, np.int64),
+    ])
+    unique = np.unique(every[every >= 0])
+    table = np.zeros((len(unique) + 1, 128), np.int8)
+    if len(unique):
+        table[1:] = load_embeddings(split)[unique]
+    return unique, table
+
+
+def _build_block(feeds: pl.DataFrame, paths: list[Path], split: str, data_cfg: dict,
+                 tabular_columns: list[str] | None, train_cap_t1: int | None,
+                 embedding: tuple[np.ndarray, np.ndarray] | None = None) -> FeedBlock:
+    """One FeedBlock from already filtered rows; `embedding` shares a shard-level table across windows."""
     has_target = split != "test"
-    columns = ["feed_id", "user_embedding", *CANDIDATE, *HISTORY] + (["target"] if has_target else [])
-    data_cfg = data_cfg or {}
-    dates = _date_filter(data_cfg) if split == "train" else None
-    if dates is not None:
-        columns.append("timestamp")
-    feeds = pl.concat([pl.read_parquet(p, columns=columns) for p in paths])
-    if dates is not None:
-        feeds = feeds.filter(dates)
     tabular = _hybrid_features(paths, feeds, split, data_cfg, tabular_columns) if tabular_columns else None
     if train_cap_t1 is not None and train_cap_t1 < 0:
         raise ValueError("train_cap_t1 must be nonnegative")
@@ -253,13 +286,9 @@ def read_feeds(paths: list[Path], split: str, train_cap_t1: int | None = None,
     if h_len.max(initial=0) > MAX_HISTORY:
         raise ValueError(f"history longer than {MAX_HISTORY}")
 
+    unique, table = embedding if embedding is not None else _embedding_table(feeds, split)
     c_idx = _flat(feeds, "item_id__embedding_idx", c_len, np.int64)
     h_idx = _flat(feeds, "history__item_id__embedding_idx", h_len, np.int64)
-    every = np.concatenate([c_idx, h_idx])
-    unique = np.unique(every[every >= 0])
-    table = np.zeros((len(unique) + 1, 128), np.int8)
-    if len(unique):
-        table[1:] = load_embeddings(split)[unique]
 
     def local(idx: np.ndarray) -> np.ndarray:
         out = np.zeros(len(idx), np.int32)
@@ -284,6 +313,76 @@ def read_feeds(paths: list[Path], split: str, train_cap_t1: int | None = None,
         table=table,
         tabular=tabular,
     )
+
+
+def _empty_block(n_tabular: int) -> FeedBlock:
+    return FeedBlock(
+        feed_id=np.zeros(0, np.int32), user=np.zeros((0, 128), np.int8), c_off=np.zeros(1, np.int64),
+        item_id=np.zeros(0, np.int32), floats=np.zeros((0, len(FLOATS)), np.float32),
+        category=np.zeros(0, np.int16), c_emb=np.zeros(0, np.int32), target=None,
+        h_off=np.zeros(1, np.int64), h_category=np.zeros(0, np.int16), h_type=np.zeros(0, np.int16),
+        h_source=np.zeros(0, np.int16), h_emb=np.zeros(0, np.int32),
+        table=np.zeros((1, 128), np.int8),
+        tabular=np.zeros((0, n_tabular), np.float32) if n_tabular else None,
+    )
+
+
+def _concat_blocks(blocks: list[FeedBlock]) -> FeedBlock:
+    """Concatenate blocks of one shard that share the embedding table (disjoint train windows)."""
+    blocks = [block for block in blocks if len(block)]
+    if not blocks:
+        return _empty_block(0)
+    if len(blocks) == 1:
+        return blocks[0]
+    table = blocks[0].table
+    for block in blocks[1:]:
+        if block.table is not table and not np.array_equal(block.table, table):
+            raise ValueError("train windows must share the shard embedding table")
+    targets = [block.target for block in blocks]
+    tabular = [block.tabular for block in blocks]
+    return FeedBlock(
+        feed_id=np.concatenate([block.feed_id for block in blocks]),
+        user=np.concatenate([block.user for block in blocks]),
+        c_off=_offsets(np.concatenate([np.diff(block.c_off) for block in blocks])),
+        item_id=np.concatenate([block.item_id for block in blocks]),
+        floats=np.concatenate([block.floats for block in blocks]),
+        category=np.concatenate([block.category for block in blocks]),
+        c_emb=np.concatenate([block.c_emb for block in blocks]),
+        target=None if targets[0] is None else np.concatenate(targets),
+        h_off=_offsets(np.concatenate([np.diff(block.h_off) for block in blocks])),
+        h_category=np.concatenate([block.h_category for block in blocks]),
+        h_type=np.concatenate([block.h_type for block in blocks]),
+        h_source=np.concatenate([block.h_source for block in blocks]),
+        h_emb=np.concatenate([block.h_emb for block in blocks]),
+        table=table,
+        tabular=None if tabular[0] is None else np.concatenate(tabular),
+    )
+
+
+def read_feeds(paths: list[Path], split: str, train_cap_t1: int | None = None,
+               data_cfg: dict | None = None, tabular_columns: list[str] | None = None) -> FeedBlock:
+    """Feeds of `paths`. With `data.train_windows` (train only) every window uses its own
+    item-statistics cutoff and extra feature versions; one shard may contribute rows to several."""
+    data_cfg = data_cfg or {}
+    has_target = split != "test"
+    windows = train_windows(data_cfg) if split == "train" and data_cfg.get("train_windows") else None
+    dates = _date_filter(data_cfg) if split == "train" and windows is None else None
+    columns = ["feed_id", "user_embedding", *CANDIDATE, *HISTORY] + (["target"] if has_target else [])
+    if split == "train" and (windows is not None or dates is not None):
+        columns.append("timestamp")
+    feeds = pl.concat([pl.read_parquet(p, columns=columns) for p in paths])
+    if windows is None:
+        if dates is not None:
+            feeds = feeds.filter(dates)
+        return _build_block(feeds, paths, split, data_cfg, tabular_columns, train_cap_t1)
+    embedding = _embedding_table(feeds, split)
+    blocks = []
+    for window in windows:
+        subset = feeds.filter(_date_filter(window))
+        if len(subset):
+            blocks.append(_build_block(subset, paths, split, window, tabular_columns, train_cap_t1,
+                                       embedding=embedding))
+    return _concat_blocks(blocks)
 
 
 def select_rows(block: FeedBlock, feed: int, neg_per_feed: int, rng: np.random.Generator | None) -> np.ndarray:
