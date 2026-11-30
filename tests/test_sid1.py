@@ -13,6 +13,7 @@ from avito_rank.features.sid import (
     K2,
     N_CAT_BUCKETS,
     SID1_COLUMNS,
+    SID2_COLUMNS,
     SidTables,
     build_cache,
     build_sid_stats,
@@ -128,6 +129,34 @@ def test_cold_start_inductive_encoding_and_bayesian_fallback():
     assert 0.0 < out["sid_p1_std"][0] < 0.5
     assert 0.0 < out["sid_p2_std"][0] < 0.5
     assert np.isfinite(out["iqp_cat_max"][0]) and out["iqp_cat_max"][0] > 0.0
+
+
+def test_sid2_normalisation_rescales_counts_and_adds_history_means():
+    rng = np.random.default_rng(41)
+    art = _synthetic_artifacts(seed=41)
+    table = rng.normal(size=(12, DIM)).astype(np.float32)
+    feeds = pl.DataFrame({
+        "feed_id": [1],
+        "timestamp": [msk_timestamp("2026-09-10")],
+        "category_id": [[2, 3]],
+        "item_id": [[10, 11]],
+        "item_id__embedding_idx": [[0, 1]],
+        "target": [[1, 0]],
+        "pos": [[0, 1]],
+        "history__item_id": [[100, 101]],
+        "history__category_id": [[2, 3]],
+        "history__event_type": [[1, 2]],
+        "history__item_id__embedding_idx": [[2, 3]],
+    })
+    raw = compute_sid_tables(feeds, table, art, normalize=False)
+    norm = compute_sid_tables(feeds, table, art, normalize=True)
+    active = raw.p2_logn > 0
+    assert active.any()
+    assert np.all(norm.p2_logn[active] > raw.p2_logn[active])
+
+    out = shard_features(feeds, table, art, norm, columns=SID2_COLUMNS)
+    assert out.columns == ["feed_id", "item_id", *SID2_COLUMNS]
+    assert np.isfinite(out["sid_cf_mean"][0]) and out["sid_cf_mean"][0] >= 0.0
 
 
 def test_temporal_holdout_prevents_future_leakage():

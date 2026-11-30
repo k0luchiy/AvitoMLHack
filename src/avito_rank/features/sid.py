@@ -69,7 +69,13 @@ SID1_COLUMNS = [
     "iqp_cat_max_dm",
     "iqp_cat_max_rk",
 ]
+SID2_COLUMNS = [*SID1_COLUMNS, "sid_cf_mean", "sid_cf_rec_mean"]
 COLUMNS = SID1_COLUMNS
+
+
+def columns_for(version: str) -> list[str]:
+    return SID2_COLUMNS if version == "sid2" else SID1_COLUMNS
+
 
 _CONTEXT_BASE_COLS = ("sid_p2_ctr", "sid_cf_sum", "sid_cf_max", "iqp_cat_max")
 
@@ -96,7 +102,7 @@ def sid_train_from(version: str) -> str | None:
     if not path.exists():
         return None
     manifest = json.loads(path.read_text())
-    return manifest.get("train_from") if manifest.get("kind") == "sid1" else None
+    return manifest.get("train_from") if manifest.get("kind") in ("sid1", "sid2") else None
 
 
 # --- Bucketing & RQ-KMeans encoding -----------------------------------------------------------
@@ -921,6 +927,7 @@ class _SidStatsAccumulator:
     """Streaming sufficient statistics for sid_stats, IQP_cat, and IQP_p1."""
 
     def __init__(self):
+        self.n_feeds = 0
         self.cat_n = np.zeros(N_CAT_BUCKETS, dtype=np.float64)
         self.cat_pos = np.zeros(N_CAT_BUCKETS, dtype=np.float64)
         self.p1_n = np.zeros(N_P1, dtype=np.float64)
@@ -941,6 +948,7 @@ class _SidStatsAccumulator:
     ) -> None:
         if feeds.is_empty():
             return
+        self.n_feeds += len(feeds)
         c_len = feeds["item_id"].list.len().to_numpy()
         h_len = feeds["history__item_id"].list.len().to_numpy()
 
@@ -1034,12 +1042,20 @@ class _SidStatsAccumulator:
 
     def merge(self, other: "_SidStatsAccumulator") -> "_SidStatsAccumulator":
         out = _SidStatsAccumulator()
+        out.n_feeds = self.n_feeds + other.n_feeds
         for attr in ("cat_n", "cat_pos", "p1_n", "p1_pos", "p2_n", "p2_pos",
                      "p2_pos_sum", "p2_top10_sum", "c_cat", "c_p1"):
             setattr(out, attr, getattr(self, attr) + getattr(other, attr))
         return out
 
-    def finalize(self) -> SidTables:
+    def finalize(self, normalize: bool = False) -> SidTables:
+        # `sid2` normalises counts to per-million feeds so `until` (76% train) and `full`
+        # have comparable p1/p2 std and log-count scales; probabilities are unchanged.
+        scale = (1e6 / max(self.n_feeds, 1)) if normalize else 1.0
+        p1_n = self.p1_n * scale
+        p1_pos = self.p1_pos * scale
+        p2_n = self.p2_n * scale
+        p2_pos = self.p2_pos * scale
         total_n = float(self.cat_n.sum())
         global_prior = float(self.cat_pos.sum()) / max(total_n, 1.0)
         cat_prior = np.where(
@@ -1050,18 +1066,18 @@ class _SidStatsAccumulator:
 
         cat_of_p1 = np.arange(N_P1, dtype=np.int32) // K1
         prior_p1 = cat_prior[cat_of_p1]
-        p1_ctr = ((self.p1_pos + P1_PRIOR_WEIGHT * prior_p1) / (self.p1_n + P1_PRIOR_WEIGHT)).astype(np.float32)
-        p1_std = np.sqrt(p1_ctr * (1.0 - p1_ctr) / (self.p1_n + P1_PRIOR_WEIGHT + 1.0)).astype(np.float32)
+        p1_ctr = ((p1_pos + P1_PRIOR_WEIGHT * prior_p1) / (p1_n + P1_PRIOR_WEIGHT)).astype(np.float32)
+        p1_std = np.sqrt(p1_ctr * (1.0 - p1_ctr) / (p1_n + P1_PRIOR_WEIGHT + 1.0)).astype(np.float32)
 
         p1_of_p2 = np.arange(N_P2, dtype=np.int32) // K2
         prior_p2 = p1_ctr[p1_of_p2]
-        p2_ctr = ((self.p2_pos + P2_PRIOR_WEIGHT * prior_p2) / (self.p2_n + P2_PRIOR_WEIGHT)).astype(np.float32)
-        p2_std = np.sqrt(p2_ctr * (1.0 - p2_ctr) / (self.p2_n + P2_PRIOR_WEIGHT + 1.0)).astype(np.float32)
+        p2_ctr = ((p2_pos + P2_PRIOR_WEIGHT * prior_p2) / (p2_n + P2_PRIOR_WEIGHT)).astype(np.float32)
+        p2_std = np.sqrt(p2_ctr * (1.0 - p2_ctr) / (p2_n + P2_PRIOR_WEIGHT + 1.0)).astype(np.float32)
 
         has_p2 = self.p2_n > 0
         p2_pos_mean = np.where(has_p2, self.p2_pos_sum / np.maximum(self.p2_n, 1.0), np.nan).astype(np.float32)
         p2_top10 = np.where(has_p2, self.p2_top10_sum / np.maximum(self.p2_n, 1.0), np.nan).astype(np.float32)
-        p2_logn = np.log1p(self.p2_n).astype(np.float32)
+        p2_logn = np.log1p(p2_n).astype(np.float32)
 
         c_ht = self.c_cat.sum(axis=1, keepdims=True)
         iqp_cat = ((self.c_cat + IQP_CAT_SMOOTH) / (c_ht + IQP_CAT_PRIOR_WEIGHT)).reshape(
@@ -1085,13 +1101,14 @@ def compute_sid_tables(
     artifacts: dict,
     *,
     until_ts: int | None = None,
+    normalize: bool = False,
 ) -> SidTables:
     """In-memory stats/IQP builder on a raw feed DataFrame (used by tests and small splits)."""
     acc = _SidStatsAccumulator()
     if until_ts is not None:
         feeds = feeds.filter(pl.col("timestamp") < until_ts)
     if feeds.is_empty():
-        return acc.finalize()
+        return acc.finalize(normalize)
 
     c_idx = feeds["item_id__embedding_idx"].explode().to_numpy()
     c_cat = feeds["category_id"].explode().to_numpy()
@@ -1108,7 +1125,7 @@ def compute_sid_tables(
         h_p1 = np.empty(0, dtype=np.int32)
 
     acc.update(feeds, c_p1, c_p2, h_p1)
-    return acc.finalize()
+    return acc.finalize(normalize)
 
 
 def _gather_local(table: np.ndarray, indices: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -1165,8 +1182,9 @@ def build_sid_stats(
 
     out_until = sid_stats_path("until", until, version)
     out_full = sid_stats_path("full", until, version)
-    acc_before.finalize().to_parquet(out_until, until=until)
-    acc_before.merge(acc_after).finalize().to_parquet(out_full, until=None)
+    normalize = version == "sid2"
+    acc_before.finalize(normalize).to_parquet(out_until, until=until)
+    acc_before.merge(acc_after).finalize(normalize).to_parquet(out_full, until=None)
     logger.info(f"Saved sid1 tables: {out_until} and {out_full}")
     return out_until, out_full
 
@@ -1217,9 +1235,11 @@ def _compute_feed_features(
     h_cat: np.ndarray,
     h_type: np.ndarray,
     tables: SidTables,
+    columns: list[str] | None = None,
 ) -> dict[str, np.ndarray]:
     m = len(c_p1)
-    out = {c: np.full(m, np.nan, dtype=np.float32) for c in SID1_COLUMNS}
+    columns = columns or SID1_COLUMNS
+    out = {c: np.full(m, np.nan, dtype=np.float32) for c in columns}
     if m == 0:
         return out
 
@@ -1285,6 +1305,11 @@ def _compute_feed_features(
                     same_counts[ib_idx[exact]] = (cnt_u[match_u[ib_idx[exact]]] / h_len).astype(np.float32)
             out["sid_same_p1_cnt"][ok_c] = same_counts
 
+    if "sid_cf_mean" in out:
+        denom = max(h_len, 1)
+        out["sid_cf_mean"] = (out["sid_cf_sum"] / denom).astype(np.float32)
+        out["sid_cf_rec_mean"] = (out["sid_cf_rec"] / denom).astype(np.float32)
+
     # 3. Within-feed context _dm / _rk computed in FP32 over the full feed
     for base in _CONTEXT_BASE_COLS:
         dm, rk = feed_dm_rk(out[base])
@@ -1301,6 +1326,7 @@ def shard_features(
     tables: SidTables,
     from_ts: int | None = None,
     code_map: TrainCodeMap | None = None,
+    columns: list[str] | None = None,
 ) -> pl.DataFrame:
     """Raw feed rows -> one row per candidate with (feed_id, item_id, *SID1_COLUMNS)."""
     c_len = feeds["item_id"].list.len().to_numpy()
@@ -1348,7 +1374,8 @@ def shard_features(
 
     timestamps = feeds["timestamp"].to_numpy() if "timestamp" in feeds.columns else np.zeros(len(c_len), dtype=np.int64)
     total_c = int(c_len.sum())
-    columns = {c: np.full(total_c, np.nan, dtype=np.float32) for c in SID1_COLUMNS}
+    columns = columns or SID1_COLUMNS
+    values_by_col = {c: np.full(total_c, np.nan, dtype=np.float32) for c in columns}
 
     c_off = 0
     h_off = 0
@@ -1364,19 +1391,22 @@ def shard_features(
                 h_cat_all[h_off : h_off + hl],
                 h_type_all[h_off : h_off + hl],
                 tables,
+                columns,
             )
-            for col in SID1_COLUMNS:
-                columns[col][c_off : c_off + m] = vals[col]
+            for col in columns:
+                values_by_col[col][c_off : c_off + m] = vals[col]
         c_off += m
         h_off += hl
 
     flat = explode_candidates(feeds.select("feed_id", "item_id")).select("feed_id", "item_id")
-    return flat.with_columns([pl.Series(c, columns[c], dtype=pl.Float32) for c in SID1_COLUMNS])
+    return flat.with_columns([pl.Series(c, values_by_col[c], dtype=pl.Float32) for c in columns])
 
 
 # --- Multiprocess shard cache builder ---------------------------------------------------------
 class _CacheWorker:
-    def __init__(self, split: str, artifacts_file: Path, stats_file: Path, code_map_dir: str | None):
+    def __init__(self, split: str, artifacts_file: Path, stats_file: Path, code_map_dir: str | None,
+                 columns: list[str] | None = None):
+        self.columns = columns or SID1_COLUMNS
         self.tables = SidTables.from_parquet(stats_file)
         self.code_map = TrainCodeMap.open(Path(code_map_dir)) if code_map_dir else None
         if self.code_map is None:
@@ -1391,9 +1421,10 @@ class _CacheWorker:
 _WORKER: _CacheWorker | None = None
 
 
-def _open_cache_worker(split: str, artifacts_file: str, stats_file: str, code_map_dir: str | None) -> None:
+def _open_cache_worker(split: str, artifacts_file: str, stats_file: str, code_map_dir: str | None,
+                       columns: list[str] | None = None) -> None:
     global _WORKER
-    _WORKER = _CacheWorker(split, Path(artifacts_file), Path(stats_file), code_map_dir)
+    _WORKER = _CacheWorker(split, Path(artifacts_file), Path(stats_file), code_map_dir, columns)
 
 
 def _cache_job(job: tuple[str, str, int | None]) -> tuple[str, float]:
@@ -1409,7 +1440,7 @@ def _cache_job(job: tuple[str, str, int | None]) -> tuple[str, float]:
     assert _WORKER is not None
     frame = shard_features(
         feeds, _WORKER.table, _WORKER.artifacts, _WORKER.tables,
-        from_ts=from_ts, code_map=_WORKER.code_map,
+        from_ts=from_ts, code_map=_WORKER.code_map, columns=_WORKER.columns,
     )
     tmp = Path(target).with_suffix(".tmp")
     frame.write_parquet(tmp)
@@ -1436,13 +1467,14 @@ def build_cache(
     for var in _BLAS_VARS:
         os.environ[var] = "1"
 
+    columns = columns_for(version)
     params = {
         "version": version,
-        "kind": "sid1",
+        "kind": version,
         "until": until,
         "train_from": train_from,
         "train_files": train_files,
-        "columns": SID1_COLUMNS,
+        "columns": columns,
         "decay": SID_DECAY,
     }
 
@@ -1478,7 +1510,7 @@ def build_cache(
         with mp.get_context("spawn").Pool(
             workers,
             initializer=_open_cache_worker,
-            initargs=(split, str(art_file), str(stats_file), code_map_dir),
+            initargs=(split, str(art_file), str(stats_file), code_map_dir, columns),
         ) as pool:
             for done, (_, seconds) in enumerate(pool.imap_unordered(_cache_job, jobs), 1):
                 if done % 20 == 0 or done == len(jobs):
