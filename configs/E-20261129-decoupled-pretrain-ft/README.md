@@ -1,15 +1,15 @@
 ---
 id: E-20261129-decoupled-pretrain-ft
 hypothesis: H-077
-status: draft
+status: done
 owner: k0luchiy
 created: 2026-11-29
 baseline: E-20261128-nn-decoupled-v1
-decision: null
+decision: inconclusive
 public_ndcg: null
-val_ndcg: null
-delta: null
-delta_ci95: null
+val_ndcg: 0.38558
+delta: -0.00044
+delta_ci95: [-0.00233, 0.00114]
 ---
 
 # E-20261129-decoupled-pretrain-ft
@@ -33,9 +33,28 @@ H-077 — H-077 v2, фаза 2: finetune `Decoupled` с весами конте�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-30T09:05:08, commit `unknown`, артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261129-decoupled-pretrain-ft`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.38558** |
+| val NDCG@10 | 0.26423 |
+| val NDCG@30 | 0.33066 |
+| лучший шаг | 60000 |
+| train: лент / строк | 4,435,561 / 345,653,892 |
+| признаков | 26 |
+| время обучения, с | 27280 |
+| Δ к `E-20261128-nn-decoupled-v1` (95% CI) | -0.00044 [-0.00233, +0.00114] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5886 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4273 (3286), recall@30 0.969, miss@30 141, 51-100: 0.3440 (3138), recall@30 0.720, miss@30 1362, 101-300: 0.2813 (5306), recall@30 0.405, miss@30 6130
+- history: 0: 0.3684 (194), recall@30 0.696, miss@30 77, 1-63: 0.3940 (1760), recall@30 0.737, miss@30 687, 64-255: 0.3877 (8293), recall@30 0.710, miss@30 4557, 256: 0.3786 (4176), recall@30 0.709, miss@30 2312
+- n_pos_bin: 1: 0.3809 (10742), recall@30 0.753, miss@30 2657, 2: 0.3815 (2217), recall@30 0.645, miss@30 1575, 3: 0.3983 (726), recall@30 0.563, miss@30 952, 4+: 0.4540 (738), recall@30 0.491, miss@30 2449
 <!-- results:end -->
 
 ## Выводы и решение
 
-Заполняется после завершения.
+Завершено: **0.38558** @60k, Δ к one-phase `decoupled-v1` **−0.00044**
+[−0.00233, +0.00114]. Двухфазная схема не улучшила one-phase результат; решение
+`inconclusive`. One-phase `decoupled-v1` (0.38602) остаётся сильнее.

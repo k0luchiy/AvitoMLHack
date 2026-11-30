@@ -1,15 +1,15 @@
 ---
 id: E-20261130-lgb-covis-sid1
 hypothesis: H-079
-status: draft            # draft | running | done | failed | abandoned
+status: done            # draft | running | done | failed | abandoned
 owner: k0luchiy
 created: 2026-11-30
 baseline: E-20261124-lgb-covis-full
-decision: null           # accepted | rejected | inconclusive
+decision: rejected           # accepted | rejected | inconclusive
 public_ndcg: null
-val_ndcg: null
-delta: null
-delta_ci95: null
+val_ndcg: 0.37854
+delta: -0.00085
+delta_ci95: [-0.0025, 0.00082]
 ---
 
 # E-20261130-lgb-covis-sid1
@@ -31,9 +31,28 @@ H-079 — Индуктивные Semantic IDs (`RQ-KMeans`), кластерны�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-11-30T05:35:50, commit `unknown`, артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261130-lgb-covis-sid1`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.37854** |
+| val NDCG@10 | 0.25371 |
+| val NDCG@30 | 0.32264 |
+| лучший шаг | 800 |
+| train: лент / строк | 758,764 / 23,954,214 |
+| признаков | 158 |
+| время обучения, с | 4037 |
+| Δ к `E-20261124-lgb-covis-full` (95% CI) | -0.00085 [-0.00250, +0.00082] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5758 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4201 (3286), recall@30 0.962, miss@30 168, 51-100: 0.3387 (3138), recall@30 0.706, miss@30 1411, 101-300: 0.2762 (5306), recall@30 0.403, miss@30 6199
+- history: 0: 0.3613 (194), recall@30 0.710, miss@30 72, 1-63: 0.3921 (1760), recall@30 0.740, miss@30 691, 64-255: 0.3814 (8293), recall@30 0.705, miss@30 4629, 256: 0.3679 (4176), recall@30 0.699, miss@30 2386
+- n_pos_bin: 1: 0.3741 (10742), recall@30 0.748, miss@30 2709, 2: 0.3760 (2217), recall@30 0.639, miss@30 1599, 3: 0.3863 (726), recall@30 0.550, miss@30 981, 4+: 0.4430 (738), recall@30 0.479, miss@30 2489
 <!-- results:end -->
 
 ## Выводы и решение
 
-_Ожидает полного запуска на кластере (без `--set`)._
+Гейт не пройден: **0.37854** @800, Δ к `lgb-covis-full` **−0.00085**
+[−0.00250, +0.00082]. Общий NDCG не вырос, CI включает 0; `sid1` в таком виде
+не идёт в GBDT/NN. H-079 закрывается как rejected.
