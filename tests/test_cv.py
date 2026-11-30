@@ -181,3 +181,21 @@ def test_stage2_cli_writes_combined_scores_for_downstream_blends(stage2, work, m
     expected = (load_model(model_dir).predict(table.X) - 4 * table.frame["f1"].to_numpy().astype(np.float64)
                 + table.frame["item_id"].to_numpy() * 1e-9)
     np.testing.assert_allclose(raw["score"].to_numpy(), expected, atol=1e-14, rtol=0)
+
+
+def test_stage2_oof_prediction_matches_training_oof_and_uses_aged_base(stage2, work):
+    from avito_rank.predictors import predict_cv_oof
+
+    cfg, model_dir, base = stage2
+    oof = predict_cv_oof(model_dir, "val", cfg.data, cfg.cv, expected_init_from=cfg.cv.init_from)
+    saved = pl.read_parquet(model_dir.parent / "val_pred.parquet")
+    joined = saved.join(oof.rename({"score": "oof"}), on=["feed_id", "item_id"], validate="1:1")
+    np.testing.assert_allclose(joined["score"].to_numpy(), joined["oof"].to_numpy(), atol=1e-5)
+
+    # Custom pred_name substitutes the aged base score instead of val_pred.parquet.
+    val_base = pl.read_parquet(base / "val_pred.parquet")
+    val_base.with_columns(pl.col("score") + 5.0).write_parquet(base / "val_aged.parquet")
+    aged = predict_cv_oof(model_dir, "val", cfg.data, cfg.cv, expected_init_from=cfg.cv.init_from,
+                          pred_name="val_aged.parquet")
+    diff = aged.join(oof.rename({"score": "orig"}), on=["feed_id", "item_id"], validate="1:1")
+    np.testing.assert_allclose(diff["score"].to_numpy() - diff["orig"].to_numpy(), 5.0, atol=1e-5)

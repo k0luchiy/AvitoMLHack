@@ -41,12 +41,13 @@ def _members(blend_cfg) -> tuple[list[str], np.ndarray]:
     return members, weights / weights.sum()
 
 
-def blend_scores(split: str, blend_cfg) -> pl.DataFrame:
+def blend_scores(split: str, blend_cfg, *, pred_name: str | None = None) -> pl.DataFrame:
     """feed_id, item_id, score: weighted mean of in-feed z-scores of the members' predictions."""
     members, weights = _members(blend_cfg)
+    file_name = pred_name or blend_cfg.get("pred_name") or f"{split}_pred.parquet"
     frame, height = None, None
     for k, exp_id in enumerate(members):
-        path = run_dir(exp_id) / f"{split}_pred.parquet"
+        path = run_dir(exp_id) / file_name
         if not path.exists():
             raise FileNotFoundError(f"{path}: run tools/train.py / tools/predict.py for {exp_id} first")
         part = pl.read_parquet(path).select("feed_id", "item_id", pl.col("score").cast(pl.Float64).alias(f"s{k}"))

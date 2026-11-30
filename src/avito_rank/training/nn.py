@@ -806,7 +806,14 @@ def train_nn(cfg: Config) -> dict:
     return runner.results
 
 
-def predict_nn(model_dir: Path, split: str, device: str = "cuda", batch_feeds: int | None = None) -> pl.DataFrame:
+def predict_nn(
+    model_dir: Path,
+    split: str,
+    device: str = "cuda",
+    batch_feeds: int | None = None,
+    data_cfg: dict | None = None,
+    max_shards: int | None = None,
+) -> pl.DataFrame:
     """feed_id, item_id, score for every candidate of the split (shard by shard)."""
     meta = json.loads((model_dir / "model.json").read_text())
     model = build_model(meta["params"])
@@ -815,10 +822,16 @@ def predict_nn(model_dir: Path, split: str, device: str = "cuda", batch_feeds: i
     amp = dev.type == "cuda" and meta["params"].get("arch", "decoder") == "decoder"
     if batch_feeds is None:
         batch_feeds = meta.get("eval_batch_feeds", 128)
+    effective_data = {**(meta.get("data") or {}), **(data_cfg or {})}
+    files = impression_files(split)
+    if max_shards is not None:
+        if max_shards < 1:
+            raise ValueError("max_shards must be positive")
+        files = files[:max_shards]
     model.to(dev)
     parts = []
-    for path in impression_files(split):
-        block = read_feeds([path], split, data_cfg=meta.get("data"), tabular_columns=meta.get("tabular_columns"))
+    for path in files:
+        block = read_feeds([path], split, data_cfg=effective_data, tabular_columns=meta.get("tabular_columns"))
         scores = score_block(model, block, batch_feeds, dev, amp, meta.get("attention_budget"))
         parts.append(block_frame(block).select("feed_id", "item_id").with_columns(pl.Series("score", scores)))
     return pl.concat(parts)
