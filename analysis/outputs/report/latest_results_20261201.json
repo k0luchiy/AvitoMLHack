@@ -345,27 +345,27 @@
   },
   "aged_val_20261201": {
     "protocol": "val with item_stats_until=2026-09-11 and extra_feature_versions=['cf1-aged']; blends on aged member predictions; Stage2 scored out-of-fold",
-    "note": "catboost is unavailable on the CPU node (SIGILL); the GBDT anchor is approximated by the two LightGBM members of blend-top3 at 0.5/0.5",
+    "note": "exact blend-top3 with CatBoost pinned to 1.2.7 (newer wheels SIGILL on the CPU node)",
     "models": {
       "stage2-all-diverse": {
         "full": 0.39229,
-        "aged": 0.39176,
-        "delta": -0.00053
+        "aged": 0.39201,
+        "delta": -0.00028
       },
       "blend-all-diverse-sid2": {
         "full": 0.39216,
-        "aged": 0.39141,
-        "delta": -0.00075
-      },
-      "blend-solo70-dec30": {
-        "full": 0.39183,
-        "aged": 0.39115,
-        "delta": -0.00068
+        "aged": 0.39149,
+        "delta": -0.00067
       },
       "blend-all-diverse": {
         "full": 0.39199,
-        "aged": 0.39105,
-        "delta": -0.00094
+        "aged": 0.39139,
+        "delta": -0.0006
+      },
+      "blend-solo70-dec30": {
+        "full": 0.39183,
+        "aged": 0.39109,
+        "delta": -0.00074
       },
       "solo-finetune-v2": {
         "full": 0.39096,
@@ -394,13 +394,13 @@
       },
       "blend-decoupled-lambda": {
         "full": 0.38838,
-        "aged": 0.38596,
-        "delta": -0.00242
+        "aged": 0.38613,
+        "delta": -0.00225
       },
-      "gbdt-2member": {
-        "full": 0.37875,
-        "aged": 0.3758,
-        "delta": -0.00295
+      "blend-top3": {
+        "full": 0.37954,
+        "aged": 0.37728,
+        "delta": -0.00226
       }
     }
   }
