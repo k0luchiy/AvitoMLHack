@@ -121,6 +121,76 @@ def test_model_handles_empty_history_and_padding(data):
         assert torch.isfinite(model({k: torch.as_tensor(v) for k, v in only_empty.items() if k != "rows"})).all()
 
 
+def test_train_windows_use_window_specific_stats_and_covis(tmp_path, monkeypatch):
+    import json
+
+    from avito_rank.features.item_stats import msk_timestamp
+
+    monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "competition"))
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "work"))
+    load_embeddings.cache_clear()
+    write_split(tmp_path / "competition", "train", 40, 7)
+    paths = sorted((tmp_path / "competition" / "train" / "impressions").glob("*.parquet"))
+    assert len(paths) == 2
+    for path, date in zip(paths, ("2026-09-14", "2026-09-18")):
+        pl.read_parquet(path).with_columns(pl.lit(msk_timestamp(date)).alias("timestamp")).write_parquet(path)
+    early = np.unique(np.concatenate(pl.read_parquet(paths[0])["item_id"].to_list())).astype(np.int32)
+    late = np.unique(np.concatenate(pl.read_parquet(paths[1])["item_id"].to_list())).astype(np.int32)
+
+    stats_dir = tmp_path / "work" / "item_stats"
+    stats_dir.mkdir(parents=True)
+    pl.DataFrame({"item_id": early, "it_n": np.full(len(early), 11.0, np.float32)}).write_parquet(
+        stats_dir / "until_2026-09-11.parquet")
+    pl.DataFrame({"item_id": late, "it_n": np.full(len(late), 22.0, np.float32)}).write_parquet(
+        stats_dir / "until_2026-09-15.parquet")
+    pl.DataFrame({"item_id": np.concatenate([early, late]), "it_n": np.zeros(len(early) + len(late), np.float32)}
+                 ).write_parquet(stats_dir / "full.parquet")
+
+    for version, first, value in (("cf1_w1", "2026-09-13", 10.0), ("cf1", "2026-09-17", 20.0)):
+        folder = tmp_path / "work" / "features" / version / "train"
+        folder.mkdir(parents=True)
+        (folder / "_manifest.json").write_text(json.dumps({"kind": "covis", "train_from": first}))
+        for index, path in enumerate(paths):
+            keys = pl.read_parquet(path).select("feed_id", "item_id").explode("item_id")
+            keys.with_columns(pl.lit(value, dtype=pl.Float32).alias("cf_sum")).write_parquet(
+                folder / f"{index:04d}.parquet")
+
+    cfg = {
+        "feature_version": "v1", "item_stats": True,
+        "train_windows": [
+            {"train_from": "2026-09-13", "train_until": "2026-09-17", "item_stats_until": "2026-09-11",
+             "extra_feature_versions": ["cf1_w1"]},
+            {"train_from": "2026-09-17", "item_stats_until": "2026-09-15", "extra_feature_versions": ["cf1"]},
+        ],
+    }
+    block = read_feeds(paths, "train", data_cfg=cfg, tabular_columns=["it_n", "cf_sum"])
+    assert len(block) == 40
+    first = block.c_off[:-1]
+    np.testing.assert_allclose(block.tabular[first[:20], 0], 11.0)
+    np.testing.assert_allclose(block.tabular[first[20:], 0], 22.0)
+    np.testing.assert_allclose(block.tabular[first[:20], 1], 10.0)
+    np.testing.assert_allclose(block.tabular[first[20:], 1], 20.0)
+    # Every candidate row stays tied to its own window: early rows never see late stats and vice versa.
+    assert set(block.tabular[:, 0].tolist()) == {11.0, 22.0} and set(block.tabular[:, 1].tolist()) == {10.0, 20.0}
+    assert np.array_equal(block.tabular[:, 0] == 11.0, block.tabular[:, 1] == 10.0)
+
+    # A single global window keeps the old behaviour: only the late shard survives.
+    single = read_feeds(paths, "train", data_cfg={"feature_version": "v1", "train_from": "2026-09-17"},
+                        tabular_columns=None)
+    assert len(single) == 20
+
+    from avito_rank.nn.data import train_windows
+    with pytest.raises(ValueError, match="overlap"):
+        train_windows({"train_windows": [{"train_from": "2026-09-13", "train_until": "2026-09-18"},
+                                         {"train_from": "2026-09-17"}]})
+    with pytest.raises(ValueError, match="train_from"):
+        read_feeds(paths, "train", tabular_columns=["it_n"],
+                   data_cfg={"feature_version": "v1", "item_stats": True, "train_windows": [
+                       {"train_from": "2026-09-13", "train_until": "2026-09-17",
+                        "item_stats_until": "2026-09-15", "extra_feature_versions": []}]})
+    load_embeddings.cache_clear()
+
+
 def test_train_nn_selects_on_full_val_and_predicts(data):
     from avito_rank.training import train
     from avito_rank.training.nn import predict_nn
