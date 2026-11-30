@@ -4,8 +4,8 @@ import numpy as np
 import polars as pl
 import pytest
 
-from avito_rank.features.gd1 import (build_e0, build_e1, build_emb_map, diffuse, gd1_train_from,
-                                    shard_features)
+from avito_rank.features.gd1 import (_aggregate, build_e0, build_e1, build_emb_map, diffuse,
+                                    gd1_train_from, shard_features)
 from avito_rank.features.item_stats import msk_timestamp
 
 
@@ -35,6 +35,17 @@ def test_diffuse_until_drops_later_pairs():
     e1 = diffuse(pairs, degrees, e0, items, until_ts=5)
     np.testing.assert_allclose(e1[3], [0.0, 0.0], atol=1e-6)
     np.testing.assert_allclose(e1[2], [5 / 6, 1.0], atol=1e-6)
+
+
+def test_aggregate_top5_ignores_invalid_nans():
+    sim = np.array([[1.0, 0.9, 0.8, np.nan, np.nan]], np.float32)
+    valid = np.array([[True, True, True, False, False]])
+    maximum, mean, top5 = _aggregate(sim, valid)
+    assert maximum[0] == pytest.approx(1.0)
+    assert mean[0] == pytest.approx(0.9)
+    assert top5[0] == pytest.approx(0.9)
+    empty_max, empty_mean, empty_top = _aggregate(sim, np.zeros_like(valid))
+    assert np.isnan(empty_max[0]) and np.isnan(empty_mean[0]) and np.isnan(empty_top[0])
 
 
 def test_shard_features_handles_missing_and_holdout():

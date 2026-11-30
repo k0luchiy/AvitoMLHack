@@ -186,9 +186,14 @@ def _aggregate(sim: np.ndarray, valid: np.ndarray) -> tuple[np.ndarray, np.ndarr
     mean = np.where(valid, sim, 0.0).sum(1) / np.maximum(count, 1)
     mean[count == 0] = np.nan
     k = min(TOP, h)
-    top = np.sort(np.where(valid, sim, np.nan), axis=1)[:, -k:]
-    with np.errstate(invalid="ignore"):
-        top_mean = np.nanmean(top, axis=1)
+    # NumPy sorts NaN to the end; use -inf for invalid cells so [:, -k:] keeps real cosines,
+    # then restore NaN before nanmean (fully invalid rows stay NaN).
+    top = np.sort(np.where(valid, sim, -np.inf), axis=1)[:, -k:]
+    top = np.where(np.isfinite(top), top, np.nan)
+    top_count = np.isfinite(top).sum(1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        top_mean = np.nansum(top, axis=1) / np.maximum(top_count, 1)
+    top_mean[top_count == 0] = np.nan
     return maximum.astype(np.float32), mean.astype(np.float32), top_mean.astype(np.float32)
 
 

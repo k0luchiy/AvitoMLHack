@@ -39,10 +39,13 @@ def main():
     x = frame["gd1_ch_max"].to_numpy().astype(np.float64)
     finite = np.isfinite(x)
     coverage = float(finite.mean())
-    z = np.zeros(len(x), dtype=np.float64)
-    if finite.any():
-        mean, std = x[finite].mean(), x[finite].std()
-        z[finite] = (x[finite] - mean) / max(std, 1e-8)
+    # Rank within the feed: a global z-score mixes feeds with different score scales.
+    frame = frame.with_columns(pl.col("gd1_ch_max").cast(pl.Float64).fill_nan(None).alias("_x"))
+    frame = frame.with_columns(
+        ((pl.col("_x") - pl.col("_x").mean().over("feed_id"))
+         / pl.col("_x").std().over("feed_id").clip(lower_bound=1e-8)).fill_null(0.0).alias("_z")
+    )
+    z = frame["_z"].to_numpy().astype(np.float64)
     feed = frame["feed_id"].to_numpy()
     target = frame["target"].to_numpy()
     score_a = frame["score"].to_numpy().astype(np.float64)  # base model is already calibrated
