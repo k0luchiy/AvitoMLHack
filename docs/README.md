@@ -10,6 +10,7 @@
 | [`feed-graph-architecture.md`](feed-graph-architecture.md) | люди и агенты | всё о графовой сети (`FeedGraphRanker`, `gd1`, метрики 0.38368 / 0.38527, планы H-073/H-074 и исходник) |
 | [`solo-transformer-architecture-brief.md`](solo-transformer-architecture-brief.md) | люди и агенты-архитекторы | сводный архитектурный бриф для нового соло-трансформера: физика данных, все NN/GNN архитектуры, мотивация решений, узкие места и гипотезы |
 | [`neural-graph-strategy.md`](neural-graph-strategy.md) | люди и агенты | анализ результатов графов, трансформеров и синтетики; план H-073..H-076 |
+| [`final-sprint-plan.md`](final-sprint-plan.md) | люди и агенты | сводка на 01.12 (`Solo` 0.39096, бленды до 0.39229, диагностика `sid2`/`itd1`) и план работ к 0.40000 |
 | [`dnn-gnn-roadmap.md`](dnn-gnn-roadmap.md) | люди и агенты | дорожная карта DNN/GNN и разбор графовых идей (H-063..H-065) |
 | [`cluster-h058.md`](cluster-h058.md) | люди и агенты | инструкция запуска серии H-058 (`mono-raw`, `mono-stm`, `mono-astrocyte`) на GPU-кластере |
 | `templates/hypothesis.md` | автор гипотезы | шаблон файла гипотезы |
