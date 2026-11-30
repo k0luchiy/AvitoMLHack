@@ -1,0 +1,41 @@
+{
+  "pulled_at": "2026-11-30T19:30:00+05:00",
+  "source": "imm:~/w/pc/work/runs",
+  "best_system": {
+    "experiment": "E-20261130-stage2-decoupled-lambda",
+    "val_ndcg": 0.38869,
+    "note": "Stage2 over blend-decoupled-lambda; point estimate"
+  },
+  "best_single": {
+    "experiment": "E-20261130-solo-finetune-v2",
+    "val_ndcg": 0.39096,
+    "best_step": 30000,
+    "delta_vs_gate2": 0.00678,
+    "delta_ci95": [0.00484, 0.00866],
+    "decision": "accepted"
+  },
+  "blends": [
+    {"experiment": "E-20261130-blend-decoupled-lambda", "val_ndcg": 0.38838, "delta_ci95": [0.00141, 0.00499], "decision": "accepted"},
+    {"experiment": "E-20261128-blend-top3-feedgraph500k", "val_ndcg": 0.38527, "decision": "accepted"},
+    {"experiment": "E-20261128-stage2-blend-fg500k", "val_ndcg": 0.38626, "decision": "inconclusive"}
+  ],
+  "graph_solo": [
+    {"experiment": "E-20261129-decoupled-lambda-ndcg", "val_ndcg": 0.38765, "best_step": 290000},
+    {"experiment": "E-20261128-nn-decoupled-v1", "val_ndcg": 0.38602, "best_step": 270000},
+    {"experiment": "E-20261129-decoupled-pretrain-ft", "val_ndcg": 0.38558, "decision": "inconclusive"},
+    {"experiment": "E-20261128-nn-feed-graph-h074-fast-finetune", "val_ndcg": 0.38510, "decision": "inconclusive"},
+    {"experiment": "E-20261128-nn-feed-graph-v2-fast-ple", "val_ndcg": 0.38424, "decision": "accepted"},
+    {"experiment": "E-20261129-h074-fast-ft-v2", "val_ndcg": 0.38458, "decision": "inconclusive"},
+    {"experiment": "E-20261129-fast-ple-typed-events", "val_ndcg": 0.38337, "decision": "rejected"}
+  ],
+  "gbdt_gates": [
+    {"experiment": "E-20261129-lgb-covis-itd1", "val_ndcg": 0.37915, "delta": -0.00024, "delta_ci95": [-0.00178, 0.00134], "decision": "rejected", "note": "after leak fix"},
+    {"experiment": "E-20261130-lgb-covis-sid1", "val_ndcg": 0.37854, "delta": -0.00085, "delta_ci95": [-0.00250, 0.00082], "decision": "rejected"},
+    {"experiment": "E-20261130-lgb-covis-sid2", "val_ndcg": 0.37948, "delta": 0.00009, "delta_ci95": [-0.00154, 0.00175], "decision": "inconclusive"}
+  ],
+  "solo": [
+    {"experiment": "E-20261129-solo-pretrain", "val_ndcg": 0.38498, "best_step": 190000},
+    {"experiment": "E-20261129-solo-gate2", "val_ndcg": 0.38418, "best_step": 50000},
+    {"experiment": "E-20261129-solo-gate1", "val_ndcg": 0.38384, "best_step": 70000}
+  ]
+}
