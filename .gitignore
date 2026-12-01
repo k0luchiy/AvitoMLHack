@@ -1,6 +1,8 @@
 # --- Local tooling / IDE ---
 .codegraph
 .omo/
+.agent/
+opencode.jsonc
 .idea/
 .vscode/
 .DS_Store
