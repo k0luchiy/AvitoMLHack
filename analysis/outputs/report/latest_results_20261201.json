@@ -403,5 +403,78 @@
         "delta": -0.00226
       }
     }
+  },
+  "graph_h082_20261201": {
+    "baseline": {
+      "experiment": "E-20261128-nn-feed-graph-h074-fast-finetune",
+      "val_ndcg": 0.3851
+    },
+    "note": "all runs are finetunes of the same h074-fast-pretrain with the same seed/LR/window/eval grid",
+    "experiments": {
+      "fg-h074-ft-lambda": {
+        "val_ndcg": 0.38579,
+        "delta": 0.00069,
+        "ci95": [
+          -0.00036,
+          0.00171
+        ],
+        "ndcg_101_300": 0.2819,
+        "ndcg_history_0": 0.373,
+        "decision": "inconclusive"
+      },
+      "fg-h074-ft-dropout": {
+        "val_ndcg": 0.38483,
+        "delta": -0.00027,
+        "ci95": [
+          -0.00152,
+          0.00075
+        ],
+        "ndcg_101_300": 0.2809,
+        "ndcg_history_0": 0.3643,
+        "decision": "rejected"
+      },
+      "fg-h074-ft-window64": {
+        "val_ndcg": 0.38443,
+        "delta": -0.00067,
+        "ci95": [
+          -0.00176,
+          0.00049
+        ],
+        "ndcg_101_300": 0.281,
+        "ndcg_history_0": 0.3652,
+        "decision": "rejected"
+      },
+      "fg-h074-ft-nohh": {
+        "val_ndcg": 0.38494,
+        "delta": -0.00016,
+        "ci95": [
+          -0.00119,
+          0.00084
+        ],
+        "ndcg_101_300": 0.2816,
+        "ndcg_history_0": 0.3702,
+        "decision": "rejected"
+      },
+      "fg-h074-ft-dropwin": {
+        "val_ndcg": 0.38484,
+        "delta": -0.00026,
+        "ci95": [
+          -0.00142,
+          0.00089
+        ],
+        "ndcg_101_300": 0.2807,
+        "ndcg_history_0": 0.3667,
+        "decision": "rejected"
+      }
+    },
+    "blend_swap_fg_lambda": {
+      "all_diverse_baseline": 0.39199,
+      "all_diverse_with_lambda": 0.39205,
+      "delta": 6e-05,
+      "ci95": [
+        -0.00026,
+        0.00038
+      ]
+    }
   }
 }
