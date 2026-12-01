@@ -1,15 +1,15 @@
 ---
 id: E-20261201-fg-h074-ft-b384
 hypothesis: H-083
-status: draft
+status: done
 owner: k0luchiy
 created: 2026-12-01
 baseline: E-20261128-nn-feed-graph-h074-fast-finetune
-decision: null
+decision: rejected
 public_ndcg: null
-val_ndcg: null
-delta: null
-delta_ci95: null
+val_ndcg: 0.38499
+delta: -0.00011
+delta_ci95: [-0.00127, 0.00094]
 ---
 
 # E-20261201-fg-h074-ft-b384
@@ -36,9 +36,28 @@ H-083 — large-batch обучение FeedGraph: `batch_feeds=384` с sqrt-ма
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-12-01T12:16:36, commit `unknown`, артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261201-fg-h074-ft-b384`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.38499** |
+| val NDCG@10 | 0.26214 |
+| val NDCG@30 | 0.33042 |
+| лучший шаг | 10000 |
+| train: лент / строк | 3,671,370 / 286,075,307 |
+| признаков | 26 |
+| время обучения, с | 9048 |
+| Δ к `E-20261128-nn-feed-graph-h074-fast-finetune` (95% CI) | -0.00011 [-0.00127, +0.00094] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5853 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4251 (3286), recall@30 0.967, miss@30 146, 51-100: 0.3471 (3138), recall@30 0.723, miss@30 1347, 101-300: 0.2809 (5306), recall@30 0.411, miss@30 6113
+- history: 0: 0.3669 (194), recall@30 0.699, miss@30 76, 1-63: 0.3984 (1760), recall@30 0.748, miss@30 670, 64-255: 0.3884 (8293), recall@30 0.712, miss@30 4546, 256: 0.3733 (4176), recall@30 0.710, miss@30 2314
+- n_pos_bin: 1: 0.3803 (10742), recall@30 0.756, miss@30 2625, 2: 0.3815 (2217), recall@30 0.648, miss@30 1559, 3: 0.3992 (726), recall@30 0.559, miss@30 960, 4+: 0.4499 (738), recall@30 0.488, miss@30 2462
 <!-- results:end -->
 
 ## Выводы и решение
 
-Заполняется после завершения.
+Завершено: **0.38499** @10k, Δ **−0.00011** [−0.00127, +0.00094] — качество на уровне baseline,
+но время до лучшего шага **2.5 ч** против ~1.7 ч у baseline, то есть large-batch граф **медленнее**
+(квадратичная маска `[B, heads, L, L]` при L≈900). Критерий (≥ 0.38510 и ≤ 50% времени) не выполнен; rejected.

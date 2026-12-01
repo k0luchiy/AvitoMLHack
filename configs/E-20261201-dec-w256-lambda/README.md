@@ -1,15 +1,15 @@
 ---
 id: E-20261201-dec-w256-lambda
 hypothesis: H-077
-status: draft
+status: done
 owner: k0luchiy
 created: 2026-12-01
 baseline: E-20261129-decoupled-lambda-ndcg
-decision: null
+decision: rejected
 public_ndcg: null
-val_ndcg: null
-delta: null
-delta_ci95: null
+val_ndcg: 0.38394
+delta: -0.00371
+delta_ci95: [-0.00562, -0.00177]
 ---
 
 # E-20261201-dec-w256-lambda
@@ -30,9 +30,28 @@ H-077 — Масштаб `Decoupled`: width 192→256, heads 6→8.
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-12-01T13:42:51, commit `unknown`, артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261201-dec-w256-lambda`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.38394** |
+| val NDCG@10 | 0.26181 |
+| val NDCG@30 | 0.32871 |
+| лучший шаг | 180000 |
+| train: лент / строк | 6,336,545 / 493,804,050 |
+| признаков | 26 |
+| время обучения, с | 37574 |
+| Δ к `E-20261129-decoupled-lambda-ndcg` (95% CI) | -0.00371 [-0.00562, -0.00177] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5843 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4259 (3286), recall@30 0.967, miss@30 149, 51-100: 0.3450 (3138), recall@30 0.712, miss@30 1385, 101-300: 0.2793 (5306), recall@30 0.408, miss@30 6166
+- history: 0: 0.3739 (194), recall@30 0.698, miss@30 76, 1-63: 0.3954 (1760), recall@30 0.743, miss@30 672, 64-255: 0.3854 (8293), recall@30 0.708, miss@30 4601, 256: 0.3768 (4176), recall@30 0.706, miss@30 2351
+- n_pos_bin: 1: 0.3793 (10742), recall@30 0.752, miss@30 2663, 2: 0.3813 (2217), recall@30 0.643, miss@30 1582, 3: 0.3955 (726), recall@30 0.556, miss@30 968, 4+: 0.4486 (738), recall@30 0.484, miss@30 2487
 <!-- results:end -->
 
 ## Выводы и решение
 
-Заполняется после завершения.
+Завершено: **0.38394** @180k, Δ **−0.00371** [−0.00562, −0.00177]. Width 256 с нуля хуже
+width 192 (0.38765) на всех срезах: `101–300` 0.2793 против 0.2834, `history=0` 0.3739 против 0.3706.
+Масштабирование Decoupled в ширину не помогает; rejected.

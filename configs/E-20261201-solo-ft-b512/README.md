@@ -1,11 +1,11 @@
 ---
 id: E-20261201-solo-ft-b512
 hypothesis: H-083
-status: draft
+status: abandoned
 owner: k0luchiy
 created: 2026-12-01
 baseline: E-20261130-solo-finetune-v2
-decision: null
+decision: rejected
 public_ndcg: null
 val_ndcg: null
 delta: null
@@ -41,4 +41,7 @@ _Заполняется автоматически `tools/train.py`._
 
 ## Выводы и решение
 
-Заполняется после завершения.
+Остановлен вручную на 13750/25000 шагов (best **0.39057** @6250). К этому моменту качество ниже
+baseline 0.39096, а 25k шагов не влезали в 12-часовой лимит (~17 ч при 2.5 с/шаг).
+Large-batch даёт **~1.6×** по времени на ленту (207 против 128 лент/с), но не по качеству;
+направление закрыто.
