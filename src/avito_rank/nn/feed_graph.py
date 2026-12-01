@@ -37,11 +37,15 @@ class GraphLayer(nn.Module):
     """Typed attention with cos / same-category / recency edge bias."""
 
     def __init__(self, width: int, heads: int, dropout: float = 0.1, pointwise=False,
-                 typed_edge_bias: bool = False, modern_block: bool = False):
+                 typed_edge_bias: bool = False, modern_block: bool = False,
+                 edge_dropout: float = 0.0):
         super().__init__()
         if width % heads:
             raise ValueError("width must be divisible by heads")
+        if not 0.0 <= float(edge_dropout) <= 1.0:
+            raise ValueError(f"edge_dropout must be in [0, 1], got {edge_dropout}")
         self.width, self.heads = width, heads
+        self.edge_dropout = float(edge_dropout)
         self.head_dim = width // heads
         self.pointwise_mode = normalize_pointwise_mode(pointwise)
         self.typed_edge_bias = typed_edge_bias
@@ -115,12 +119,31 @@ class GraphLayer(nn.Module):
         return (self.bias_cos[None, :, None, None] * cos[:, None]
                 + self.bias_cat[None, :, None, None] * same[:, None])
 
+    def _drop_edges(self, mask: torch.Tensor, type_ranges: tuple[tuple[int, int], ...]) -> torch.Tensor:
+        """Drop U/H/C -> H edges at random, keeping at least the USER node for every query."""
+        b, _, length, _ = mask.shape
+        rows = torch.zeros(length, dtype=torch.bool, device=mask.device)
+        for kind in (USER, HISTORY, CANDIDATE):
+            start, end = type_ranges[kind]
+            rows[start:end] = True
+        h0, h1 = type_ranges[HISTORY]
+        area = torch.zeros((1, 1, length, length), dtype=torch.bool, device=mask.device)
+        area[:, :, rows.nonzero(as_tuple=False).squeeze(1), h0:h1] = True
+        drop = (torch.rand((b, 1, length, length), device=mask.device) < self.edge_dropout) & area & ~mask
+        dropped = mask | drop
+        empty = dropped.all(-1, keepdim=True)
+        user = torch.zeros(length, dtype=torch.bool, device=mask.device)
+        user[type_ranges[USER][0]] = True
+        return dropped & ~(empty & user.view(1, 1, 1, -1))
+
     def forward(self, x: torch.Tensor, cos: torch.Tensor, same: torch.Tensor,
                 pair_type: torch.Tensor | None, recency_ch: torch.Tensor | None,
                 mask: torch.Tensor, type_ranges: tuple[tuple[int, int], ...] | None = None,
                 hist_type: torch.Tensor | None = None,
                 hist_source: torch.Tensor | None = None) -> torch.Tensor:
         b, length, width = x.shape
+        if self.training and self.edge_dropout > 0.0 and type_ranges is not None:
+            mask = self._drop_edges(mask, type_ranges)
         h = self.norm1(x)
         q, k, v = self.qkv(h).chunk(3, dim=-1)
         q = q.view(b, length, self.heads, self.head_dim)
@@ -168,18 +191,33 @@ class FeedGraphRanker(nn.Module):
                  tabular_features: int = 0, tabular_norm: str = "none",
                  typed_edge_bias: bool = False, modern_block: bool = False,
                  fix_init: bool = False, collab_row_dropout: float = 0.0,
-                 use_numeric_ple: bool = False, numeric_bins=None):
+                 use_numeric_ple: bool = False, numeric_bins=None,
+                 history_node_dropout: float = 0.0, graph_edge_dropout: float = 0.0,
+                 graph_cat_dropout: float = 0.0, history_window: int | None = None,
+                 history_self_attention: bool = True, cat_to_history: bool = True):
         super().__init__()
         if tabular_norm not in ("none", "log1p"):
             raise ValueError("tabular_norm must be 'none' or 'log1p'")
         if not 0.0 <= float(collab_row_dropout) <= 1.0:
             raise ValueError(f"collab_row_dropout must be in [0, 1], got {collab_row_dropout}")
+        for name, value in (("history_node_dropout", history_node_dropout),
+                            ("graph_edge_dropout", graph_edge_dropout),
+                            ("graph_cat_dropout", graph_cat_dropout)):
+            if not 0.0 <= float(value) <= 1.0:
+                raise ValueError(f"{name} must be in [0, 1], got {value}")
+        if history_window is not None and int(history_window) < 1:
+            raise ValueError("history_window must be positive or None")
         normalize_pointwise_mode(pointwise)
         self.width = width
         self.candidate_attention = candidate_attention
         self.tabular_norm = tabular_norm
         self.typed_edge_bias = typed_edge_bias
         self.use_numeric_ple = use_numeric_ple
+        self.history_node_dropout = float(history_node_dropout)
+        self.graph_cat_dropout = float(graph_cat_dropout)
+        self.history_window = None if history_window is None else int(history_window)
+        self.history_self_attention = bool(history_self_attention)
+        self.cat_to_history = bool(cat_to_history)
 
         self.item = nn.Linear(128, width, bias=not fix_init)
         self.user = nn.Linear(128, width, bias=not fix_init)
@@ -209,7 +247,8 @@ class FeedGraphRanker(nn.Module):
 
         self.layers = nn.ModuleList(
             GraphLayer(width, heads, dropout, pointwise,
-                       typed_edge_bias=typed_edge_bias, modern_block=modern_block)
+                       typed_edge_bias=typed_edge_bias, modern_block=modern_block,
+                       edge_dropout=graph_edge_dropout)
             for _ in range(layers)
         )
         self.norm = RMSNorm(width) if modern_block else nn.LayerNorm(width)
@@ -235,6 +274,16 @@ class FeedGraphRanker(nn.Module):
         b, c_len = c_pad.shape
         h_len = h_pad.shape[1]
         device = c_pad.device
+
+        if self.training and self.history_node_dropout > 0.0 and h_len:
+            keep = torch.rand(h_pad.shape, device=device) >= self.history_node_dropout
+            dropped = h_pad | ~keep
+            lost = (~h_pad).any(1, keepdim=True) & dropped.all(1, keepdim=True)
+            if lost.any():
+                newest = (~h_pad).float().argmax(1, keepdim=True)
+                restore = torch.zeros_like(dropped).scatter(1, newest, True) & lost
+                dropped = dropped & ~restore
+            h_pad = dropped
 
         c_emb, h_emb, user = normalize_feed_vectors(batch)
 
@@ -280,6 +329,15 @@ class FeedGraphRanker(nn.Module):
         c_hot = self._one_hot(batch["category"], c_valid)
         cat_hot = F.one_hot(cats, N_CATEGORIES).float()[None].expand(b, -1, -1)
         cat_present = (h_hot.sum(1) + c_hot.sum(1)) > 0
+        if self.training and self.graph_cat_dropout > 0.0:
+            had_cat = cat_present.any(1, keepdim=True)
+            kept = cat_present & (torch.rand(cat_present.shape, device=device) >= self.graph_cat_dropout)
+            lost = had_cat & ~kept.any(1, keepdim=True)
+            if lost.any():
+                first = cat_present.float().argmax(1, keepdim=True)
+                restore = torch.zeros_like(kept).scatter(1, first, True) & lost
+                kept = kept | restore
+            cat_present = kept
 
         x = torch.cat([u_token, h_tokens, c_tokens, cat_tokens], dim=1)
         node_type = torch.cat([
@@ -319,13 +377,23 @@ class FeedGraphRanker(nn.Module):
 
         padding = ~node_mask
         mask = (~allowed)[:, None, :, :] | padding[:, None, None, :]
+        h0, h1 = 1, 1 + h_len
+        c0, c1 = h1, h1 + c_len
+        cat0 = c1
+        if not self.history_self_attention and h_len:
+            mask[:, :, h0:h1, h0:h1] = True
+            self_loop = torch.diag_embed(~padding[:, h0:h1])
+            mask[:, 0, h0:h1, h0:h1] = mask[:, 0, h0:h1, h0:h1] & ~self_loop
+        if not self.cat_to_history and h_len:
+            mask[:, :, cat0:, h0:h1] = True
+        if self.history_window is not None and h_len:
+            older = positions >= int(self.history_window)
+            mask[:, :, c0:c1, h0:h1] = mask[:, :, c0:c1, h0:h1] | older[:, None, None, :]
         # Padded queries attend only to the always-present USER node (index 0) -> zero NaN risk.
         mask = mask.masked_fill(padding[:, None, :, None], True)
         mask[:, :, :, 0] = torch.where(padding[:, None, :], False, mask[:, :, :, 0])
 
-        type_ranges = ((0, 1), (1, 1 + h_len),
-                       (1 + h_len, 1 + h_len + c_len),
-                       (1 + h_len + c_len, x.shape[1])) if self.typed_edge_bias else None
+        type_ranges = ((0, 1), (h0, h1), (c0, c1), (cat0, x.shape[1]))
         pair_type = None  # blockwise typed bias does not need the [B, L, L] int64 map
         recency_ch = None
         hist_type = hist_source = None

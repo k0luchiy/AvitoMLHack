@@ -97,6 +97,52 @@ def test_feed_graph_rejects_bad_tabular_norm():
         FeedGraphRanker(width=16, layers=1, heads=2, tabular_features=3, tabular_norm="ple")
 
 
+def test_feed_graph_structural_dropout_and_window_keep_scores_finite():
+    batch = make_batch()
+    model = FeedGraphRanker(
+        width=16, layers=2, heads=2, dropout=0.0,
+        history_node_dropout=0.5, graph_edge_dropout=0.5, graph_cat_dropout=0.5,
+        history_window=3, history_self_attention=False, cat_to_history=False,
+    )
+    model.train()
+    for _ in range(5):
+        assert torch.isfinite(model(batch)).all()
+    model.eval()
+    first, second = model(batch), model(batch)
+    torch.testing.assert_close(first, second)
+
+    # p=1.0 drops every history node / edge / hub, but the fallback keeps the graph usable.
+    extreme = FeedGraphRanker(width=16, layers=2, heads=2, dropout=0.0,
+                              history_node_dropout=1.0, graph_edge_dropout=1.0, graph_cat_dropout=1.0)
+    extreme.train()
+    assert torch.isfinite(extreme(batch)).all()
+
+
+def test_feed_graph_history_window_masks_only_older_events():
+    batch = make_batch()
+    full = FeedGraphRanker(width=16, layers=2, heads=2, dropout=0.0)
+    wide = FeedGraphRanker(width=16, layers=2, heads=2, dropout=0.0, history_window=10_000)
+    wide.load_state_dict(full.state_dict())
+    narrow = FeedGraphRanker(width=16, layers=2, heads=2, dropout=0.0, history_window=1)
+    narrow.load_state_dict(full.state_dict())
+    full.eval(), wide.eval(), narrow.eval()
+    torch.testing.assert_close(full(batch), wide(batch), rtol=1e-6, atol=1e-6)
+    assert not torch.allclose(full(batch), narrow(batch))
+
+
+def test_feed_graph_structure_config_validation():
+    for bad in ({"history_node_dropout": 1.5}, {"graph_edge_dropout": -0.1},
+                {"graph_cat_dropout": 1.01}, {"history_window": 0}):
+        with pytest.raises(ValueError):
+            nn_config(Config({"nn": {"arch": "feed_graph", **bad}}))
+    params = nn_config(Config({"nn": {"arch": "feed_graph", "history_window": 64,
+                                      "history_self_attention": False, "cat_to_history": False}}))
+    assert params["history_window"] == 64
+    assert params["history_self_attention"] is False and params["cat_to_history"] is False
+    with pytest.raises(ValueError, match="solo_transformer"):
+        nn_config(Config({"nn": {"arch": "solo_transformer", "history_window": 64}}))
+
+
 def test_feed_graph_rejects_bad_head_width():
     with pytest.raises(ValueError, match="divisible"):
         FeedGraphRanker(width=10, heads=4)
