@@ -53,6 +53,8 @@ MONO_ONLY_DEFAULTS = dict(
 GRAPH_ONLY_DEFAULTS = dict(
     typed_edge_bias=False, modern_block=False, fix_init=False,
     collab_row_dropout=0.0, use_numeric_ple=False,
+    history_node_dropout=0.0, graph_edge_dropout=0.0, graph_cat_dropout=0.0,
+    history_window=None, history_self_attention=True, cat_to_history=True,
 )
 DECOUPLED_ONLY_DEFAULTS = dict(
     enc_layers=2, cross_layers=2, set_layers=2,
@@ -79,6 +81,8 @@ GRAPH_KEYS = (
     "width", "layers", "heads", "dropout", "pointwise", "candidate_attention",
     "tabular_features", "tabular_norm", "typed_edge_bias", "modern_block",
     "fix_init", "collab_row_dropout", "use_numeric_ple", "numeric_bins",
+    "history_node_dropout", "graph_edge_dropout", "graph_cat_dropout",
+    "history_window", "history_self_attention", "cat_to_history",
 )
 DECOUPLED_KEYS = (
     "width", "heads", "dropout", "candidate_attention",
@@ -170,6 +174,11 @@ def nn_config(cfg: Config) -> dict:
         if raw.get("modality_dropout", 0.0) or raw.get("modality_dropout_end") is not None:
             raise ValueError("nn.modality_dropout is only supported for arch='decoder'")
         normalize_pointwise_mode(params["pointwise"])
+        for key in ("history_node_dropout", "graph_edge_dropout", "graph_cat_dropout"):
+            if not 0.0 <= float(params[key]) <= 1.0:
+                raise ValueError(f"nn.{key} must be in [0, 1]")
+        if params["history_window"] is not None and int(params["history_window"]) < 1:
+            raise ValueError("nn.history_window must be positive or None")
         _validate_collab_and_ema(params)
     elif arch == "decoupled":
         for key in ("typed_edge_bias", "modern_block", "fix_init"):
@@ -191,11 +200,15 @@ def nn_config(cfg: Config) -> dict:
         _validate_collab_and_ema(params)
     elif arch == "solo_transformer":
         for key in ("typed_edge_bias", "modern_block", "fix_init", "collab_row_dropout",
-                    "history_sees_candidates", "history_attention", "numeric"):
+                    "history_sees_candidates", "history_attention", "numeric",
+                    "history_node_dropout", "graph_edge_dropout", "graph_cat_dropout",
+                    "history_window", "history_self_attention", "cat_to_history"):
             if key in raw:
                 raise ValueError(f"nn.{key} is not supported for arch='solo_transformer'")
         strip = {"typed_edge_bias", "modern_block", "fix_init", "collab_row_dropout",
-                 "history_sees_candidates", "history_attention", "numeric"}
+                 "history_sees_candidates", "history_attention", "numeric",
+                 "history_node_dropout", "graph_edge_dropout", "graph_cat_dropout",
+                 "history_window", "history_self_attention", "cat_to_history"}
         params = {k: v for k, v in (DEFAULTS | SOLO_DEFAULTS | raw).items() if k not in strip}
         if params["neg_per_feed"] or params["multitask"]:
             raise ValueError("solo_transformer requires full feeds and a single scoring head")
