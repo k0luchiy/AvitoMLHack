@@ -574,72 +574,177 @@ def test_solo_train_phase1_phase2_numeric_bins_sync_and_gd1_support(tmp_path, mo
     load_embeddings.cache_clear()
 
 
-def test_nn_save_every_writes_checkpoint_before_finish(tmp_path, monkeypatch):
+def _setup_solo_ckpt_env(tmp_path, monkeypatch, train_feeds, train_seed, val_seed, seen=None):
     from test_nn_ranker import write_split
 
     monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "competition"))
     monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "work"))
     load_embeddings.cache_clear()
-    write_split(tmp_path / "competition", "train", 8, 31)
-    write_split(tmp_path / "competition", "val", 4, 32)
+    write_split(tmp_path / "competition", "train", train_feeds, train_seed)
+    write_split(tmp_path / "competition", "val", 4, val_seed)
 
-    cfg = Config({
-        "_path": str(tmp_path / "ckpt.py"), "update_readme": False,
-        "experiment": {"id": "E-test-ckpt", "seed": 1, "baseline": ""},
-        "data": {"feature_version": "v1"},
-        "nn": {
-            "arch": "solo_transformer", "width": 8, "heads": 2, "dropout": 0.0,
-            "enc_layers": 1, "cross_layers": 1, "set_layers": 1, "num_intents": 2,
-            "pair_metrics": 2, "pair_proj_dim": 4, "pair_gates": 2,
-            "loss": "listwise_softmax", "use_tabular": False, "use_numeric_ple": False,
-            "max_steps": 2, "eval_every": 1, "save_every": 1, "warmup": 1,
-            "batch_feeds": 2, "eval_batch_feeds": 2, "workers": 0, "device": "cpu",
-        },
-        "hooks": [],
-    })
-    seen = {}
-
-    def fake_finish(cfg, out, runner, val_frame, train_info, n_features, fit_seconds, save_model, importance):
-        seen["model"] = (out / "model" / "model.pt").exists()
-        seen["meta"] = (out / "model" / "model.json").exists()
+    def fake_finish(cfg, out, runner, *_):
+        if seen is not None:
+            seen["model"] = (out / "model" / "model.pt").exists()
+            seen["meta"] = (out / "model" / "model.json").exists()
         runner.results = {}
         return {}
 
     monkeypatch.setattr(nn_training, "finish", fake_finish)
-    train(cfg)
+
+    base_nn = {
+        "arch": "solo_transformer", "width": 8, "heads": 2, "dropout": 0.0,
+        "enc_layers": 1, "cross_layers": 1, "set_layers": 1, "num_intents": 2,
+        "pair_metrics": 2, "pair_proj_dim": 4, "pair_gates": 2,
+        "loss": "listwise_softmax", "use_tabular": False, "use_numeric_ple": False,
+        "max_steps": 2, "eval_every": 1, "save_every": 1, "warmup": 1,
+        "batch_feeds": 2, "eval_batch_feeds": 2, "workers": 0, "device": "cpu",
+    }
+
+    def make_cfg(exp_id, seed=1, **nn_overrides):
+        return Config({
+            "_path": str(tmp_path / f"{exp_id}.py"), "update_readme": False,
+            "experiment": {"id": exp_id, "seed": seed, "baseline": ""},
+            "data": {"feature_version": "v1"},
+            "nn": {**base_nn, **nn_overrides}, "hooks": [],
+        })
+
+    return make_cfg
+
+
+def test_nn_save_every_writes_checkpoint_before_finish(tmp_path, monkeypatch):
+    seen = {}
+    make_cfg = _setup_solo_ckpt_env(tmp_path, monkeypatch, 8, 31, 32, seen=seen)
+    train(make_cfg("E-test-ckpt"))
     assert seen == {"model": True, "meta": True}
 
     ckpt = tmp_path / "work" / "runs" / "E-test-ckpt" / "checkpoints" / "step_000000002.pt"
     state = torch.load(ckpt, map_location="cpu", weights_only=True)
-    assert state["step"] == 2 and state["optimizer"]["state"]
+    assert state["step"] == 2 and state["ema_n_averaged"] == 2 and state["optimizer"]["state"]
     ckpt_dir = ckpt.parent
     assert sorted(p.name for p in ckpt_dir.glob("step_*.pt")) == [
         "step_000000001.pt", "step_000000002.pt"
     ]
-    assert len(list(ckpt_dir.glob("best_step_*.pt"))) == 1
+    best_ckpts = list(ckpt_dir.glob("best_step_*.pt"))
+    assert len(best_ckpts) == 1
+    best_state = torch.load(best_ckpts[0], map_location="cpu", weights_only=True)
+    assert best_state["ema_n_averaged"] == best_state["step"]
 
     # Extend the finished 2-step run to 4 steps without replaying steps 1-2.
-    resume_cfg = Config({
-        "_path": str(tmp_path / "resume.py"), "update_readme": False,
-        "experiment": {"id": "E-test-ckpt-resume", "seed": 1, "baseline": ""},
-        "data": {"feature_version": "v1"},
-        "nn": {
-            "arch": "solo_transformer", "width": 8, "heads": 2, "dropout": 0.0,
-            "enc_layers": 1, "cross_layers": 1, "set_layers": 1, "num_intents": 2,
-            "pair_metrics": 2, "pair_proj_dim": 4, "pair_gates": 2,
-            "loss": "listwise_softmax", "use_tabular": False, "use_numeric_ple": False,
-            "max_steps": 4, "eval_every": 1, "save_every": 1, "warmup": 1,
-            "batch_feeds": 2, "eval_batch_feeds": 2, "workers": 0, "device": "cpu",
-            "resume_from": "E-test-ckpt",
-        },
-        "hooks": [],
-    })
-    train(resume_cfg)
+    train(make_cfg("E-test-ckpt-resume", max_steps=4, resume_from="E-test-ckpt"))
     resumed = torch.load(tmp_path / "work" / "runs" / "E-test-ckpt-resume" / "checkpoints" / "step_000000004.pt",
                          map_location="cpu", weights_only=True)
     assert resumed["step"] == 4
+    assert resumed["ema_n_averaged"] == 4
     log = (tmp_path / "work" / "runs" / "E-test-ckpt-resume" / "train.log").read_text()
     assert "step 3:" in log and "step 4:" in log
+    load_embeddings.cache_clear()
+
+
+@pytest.mark.parametrize("variant", ["new", "legacy", "full_ema_state"])
+def test_nn_resume_preserves_ema_n_averaged_on_first_step(tmp_path, variant):
+    from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
+
+    model = torch.nn.Linear(3, 2, bias=False)
+    with torch.no_grad():
+        model.weight.fill_(5.0)
+    src_ema = AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(0.998))
+    with torch.no_grad():
+        src_ema.module.weight.fill_(2.0)
+    src_ema.n_averaged.fill_(10)
+
+    if variant == "full_ema_state":
+        ema_payload = {k: v.detach().cpu() for k, v in src_ema.state_dict().items()}
+    else:
+        ema_payload = {k: v.detach().cpu() for k, v in src_ema.module.state_dict().items()}
+    ckpt = {
+        "model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+        "ema": ema_payload,
+        "step": 10,
+    }
+    if variant == "new":
+        ckpt["ema_n_averaged"] = int(src_ema.n_averaged.item())
+
+    ckpt_path = tmp_path / f"{variant}.pt"
+    torch.save(ckpt, ckpt_path)
+    loaded = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+
+    restored_ema = AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(0.998))
+    assert int(restored_ema.n_averaged.item()) == 0
+    nn_training._restore_ema_state(restored_ema, loaded)
+    assert int(restored_ema.n_averaged.item()) == 10
+
+    restored_ema.update_parameters(model)
+    assert restored_ema.module.weight.detach().numpy() == pytest.approx(0.998 * 2.0 + 0.002 * 5.0, abs=1e-5)
+    assert int(restored_ema.n_averaged.item()) == 11
+
+
+def test_nn_resume_legacy_checkpoint_end_to_end_does_not_reset_ema(tmp_path, monkeypatch):
+    make_cfg = _setup_solo_ckpt_env(tmp_path, monkeypatch, 8, 33, 34)
+    opts = {"ema": 0.998, "lr": 0.0, "weight_decay": 0.0, "max_steps": 1}
+    train(make_cfg("E-test-ema-legacy-base", **opts))
+
+    ckpt_path = tmp_path / "work" / "runs" / "E-test-ema-legacy-base" / "checkpoints" / "step_000000001.pt"
+    legacy = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    legacy.pop("ema_n_averaged", None)
+    for tensor in legacy["model"].values():
+        if tensor.is_floating_point():
+            tensor.fill_(5.0)
+    for tensor in legacy["ema"].values():
+        if tensor.is_floating_point():
+            tensor.fill_(2.0)
+    legacy_path = tmp_path / "legacy_step_1.pt"
+    torch.save(legacy, legacy_path)
+
+    train(make_cfg("E-test-ema-legacy-resume", **{**opts, "max_steps": 2, "resume_from": str(legacy_path)}))
+    step2 = torch.load(
+        tmp_path / "work" / "runs" / "E-test-ema-legacy-resume" / "checkpoints" / "step_000000002.pt",
+        map_location="cpu", weights_only=True,
+    )
+    assert step2["ema_n_averaged"] == 2
+    expected = 0.998 * 2.0 + 0.002 * 5.0
+    for name, tensor in step2["ema"].items():
+        if tensor.is_floating_point():
+            assert tensor.numpy() == pytest.approx(expected, abs=1e-5), name
+    load_embeddings.cache_clear()
+
+
+def test_nn_resume_shifts_stream_seed_and_batch_order(tmp_path, monkeypatch):
+    assert nn_training._stream_seed(42, 0) == 42
+    assert nn_training._stream_seed(42, 10) == 42 + 1_000_003 * 10
+
+    make_cfg = _setup_solo_ckpt_env(tmp_path, monkeypatch, 16, 35, 36)
+    seen_seeds = []
+    seen_batches = []
+    orig_stream_init = nn_training.TrainFeeds.__init__
+    orig_to_device = nn_training.to_device
+
+    def spy_stream_init(self, *args, **kwargs):
+        seen_seeds.append(args[3] if len(args) > 3 else kwargs["seed"])
+        return orig_stream_init(self, *args, **kwargs)
+
+    def spy_to_device(batch, device):
+        if len(seen_batches) < len(seen_seeds):
+            seen_batches.append(batch["user"].detach().cpu().numpy().copy())
+        return orig_to_device(batch, device)
+
+    monkeypatch.setattr(nn_training.TrainFeeds, "__init__", spy_stream_init)
+    monkeypatch.setattr(nn_training, "to_device", spy_to_device)
+
+    train(make_cfg("E-test-seed-base", seed=7, eval_every=2, save_every=2))
+    train(make_cfg("E-test-seed-resume", seed=7, max_steps=4, eval_every=2, save_every=2,
+                   resume_from="E-test-seed-base"))
+
+    assert seen_seeds == [7, 7 + 1_000_003 * 2]
+    assert len(seen_batches) == 2
+    assert not np.array_equal(seen_batches[0], seen_batches[1])
+
+    # Confirm TrainFeeds with start_step=0 matches the initial batch, while start_step>0 differs.
+    train_paths = sorted((tmp_path / "competition" / "train" / "impressions").glob("*.parquet"))
+    fresh = next(iter(nn_training.TrainFeeds(train_paths, 2, 0, nn_training._stream_seed(7, 0), full_batches_only=False)))
+    shifted = next(iter(nn_training.TrainFeeds(train_paths, 2, 0, nn_training._stream_seed(7, 2), full_batches_only=False)))
+    assert np.array_equal(fresh[0]["user"], seen_batches[0])
+    assert np.array_equal(shifted[0]["user"], seen_batches[1])
     load_embeddings.cache_clear()
 
 
