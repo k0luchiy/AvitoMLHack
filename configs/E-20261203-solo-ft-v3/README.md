@@ -24,7 +24,7 @@ H‑078. Проверяем, улучшают ли фиксы покрытия �
 
 ## Критерий успеха
 
-NDCG на `history=0` > 0.3545, полный val NDCG ≥ 0.39096 и рост на aged-val. На aged-val сравниваем с fast256 при одинаковых `eval_item_stats_until=2026-09-15` и `cf1-aged`.
+NDCG на `history=0` > 0.3545, полный val NDCG ≥ 0.39096 и рост на aged-val. На aged-val сравниваем с fast256 при одинаковых `eval_item_stats_until=2026-09-11` и `cf1-aged`.
 
 ## Результаты
 
