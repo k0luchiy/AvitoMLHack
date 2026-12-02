@@ -353,3 +353,134 @@ def test_buffer_feeds_must_cover_a_batch():
     with pytest.raises(ValueError, match="buffer_feeds"):
         nn_config(Config({"nn": {"arch": "solo_transformer", "batch_feeds": 8, "buffer_feeds": 4}}))
 
+
+@pytest.mark.parametrize("arch", ["decoder", "mono_neuromorphic", "feed_graph", "solo_transformer"])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_disentangled_config_rejects_other_architectures(arch, enabled):
+    with pytest.raises(ValueError, match="disentangled_tabular"):
+        nn_config(Config({"nn": {"arch": arch, "disentangled_tabular": enabled}}))
+
+
+@pytest.mark.parametrize("key,value", [
+    ("cf_dropout", 0.0), ("it_dropout", 0.0), ("gd1_dropout", 0.0),
+    ("nonzero_cf_coverage", False), ("mask_cf_on_empty_hist", False), ("aux_content_weight", 0.0),
+    ("num_intents", 0), ("hybrid_hstu", False), ("hstu_min_denom", 1.0),
+    ("empty_hist_prob", 0.0), ("hist_event_dropout", 0.0),
+])
+def test_decoupled_config_rejects_incompatible_explicit_keys(key, value):
+    with pytest.raises(ValueError, match=key):
+        nn_config(Config({"nn": {"arch": "decoupled", key: value}}))
+
+
+@pytest.mark.parametrize("options", [
+    {"collab_row_dropout": 0.1},
+    {"use_tabular": True, "tabular_norm": "none"},
+    {"cf_dropout": -0.1}, {"it_dropout": 1.1}, {"gd1_dropout": float("nan")},
+])
+def test_decoupled_disentangled_config_rejects_invalid_options(options):
+    with pytest.raises(ValueError):
+        nn_config(Config({"nn": {"arch": "decoupled", "disentangled_tabular": True, **options}}))
+
+
+def test_decoupled_config_accepts_disentangled_and_legacy_settings():
+    legacy = nn_config(Config({"nn": {"arch": "decoupled", "modality_dropout": 0.25}}))
+    assert legacy["disentangled_tabular"] is False
+    params = nn_config(Config({"nn": {
+        "arch": "decoupled", "disentangled_tabular": True, "use_tabular": True,
+        "tabular_norm": "log1p", "cf_dropout": 0.35, "it_dropout": 0.2,
+        "gd1_dropout": 0.25, "nonzero_cf_coverage": True, "mask_cf_on_empty_hist": True,
+        "aux_content_weight": 0.2, "modality_dropout": 0.25,
+        "modality_dropout_end": 0.0, "modality_dropout_decay_frac": 0.5,
+    }}))
+    assert params["disentangled_tabular"] is True
+    assert params["mask_cf_on_empty_hist"] is True
+    assert params["modality_dropout_end"] == 0.0
+
+
+def test_decoupled_optimizer_separates_streams_and_no_decay():
+    from avito_rank.nn.decoupled import DecoupledTransformerRanker
+    from avito_rank.training.nn import _COLLAB_PREFIXES, optimizer_for
+
+    model = DecoupledTransformerRanker(
+        width=16, heads=2, enc_layers=1, cross_layers=1, set_layers=1,
+        disentangled_tabular=True, tabular_columns=("it_n", "cf_sum"),
+    )
+    opt = optimizer_for(model, {"lr": 0.001, "weight_decay": 0.05, "betas": (0.9, 0.98),
+                                "backbone_lr_mult": 0.2}, no_decay_mode=True)
+    assert len(opt.param_groups) == 4
+    groups = {id(parameter): group for group in opt.param_groups for parameter in group["params"]}
+    for name, parameter in model.named_parameters():
+        group = groups[id(parameter)]
+        assert group["lr"] == pytest.approx(0.001 if name.startswith(_COLLAB_PREFIXES) else 0.0002)
+    for parameter in (model.collab_set.bias_cos, model.collab_set.bias_cat):
+        assert groups[id(parameter)]["weight_decay"] == 0.0
+
+
+@pytest.mark.parametrize("tabular_features", [0, 2])
+def test_decoupled_loads_legacy_model_params_and_state(tabular_features):
+    from avito_rank.training.nn import build_model
+
+    params = {"arch": "decoupled", "width": 16, "heads": 2, "enc_layers": 1,
+              "cross_layers": 1, "set_layers": 1, "tabular_features": tabular_features,
+              "tabular_norm": "log1p"}
+    original = build_model(params)
+    restored = build_model(params)
+    result = restored.load_state_dict(original.state_dict(), strict=True)
+    assert result.missing_keys == [] and result.unexpected_keys == []
+    assert restored.disentangled_tabular is False
+
+
+def test_decoupled_train_two_phase_and_predict(tmp_path, monkeypatch):
+    from avito_rank.features.item_stats import msk_timestamp
+    from avito_rank.training import train
+    from avito_rank.training.nn import predict_nn
+
+    monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "competition"))
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "work"))
+    load_embeddings.cache_clear()
+    write_split(tmp_path / "competition", "train", 12, 61)
+    write_split(tmp_path / "competition", "val", 8, 62)
+    for path in (tmp_path / "competition" / "train" / "impressions").glob("*.parquet"):
+        pl.read_parquet(path).with_columns(pl.lit(msk_timestamp("2026-09-18")).alias("timestamp")).write_parquet(path)
+    for split in ("train", "val"):
+        cache = tmp_path / "work" / "features" / "cf1" / split
+        cache.mkdir(parents=True)
+        if split == "train":
+            (cache / "_manifest.json").write_text(json.dumps({"kind": "covis", "train_from": "2026-09-17"}))
+        paths = sorted((tmp_path / "competition" / split / "impressions").glob("*.parquet"))
+        for index, path in enumerate(paths):
+            (pl.read_parquet(path).select("feed_id", "item_id").explode("item_id")
+             .with_columns((pl.col("item_id").cast(pl.Float32) / 2000).alias("cf_sum"))
+             .write_parquet(cache / f"{index:04d}.parquet"))
+
+    common = {"arch": "decoupled", "width": 16, "heads": 2, "dropout": 0.0,
+              "enc_layers": 1, "cross_layers": 1, "set_layers": 1, "pair_metrics": 2,
+              "pair_proj_dim": 8, "pair_gates": 2, "disentangled_tabular": True,
+              "max_steps": 2, "eval_every": 2, "warmup": 1, "batch_feeds": 4,
+              "eval_batch_feeds": 4, "workers": 0, "device": "cpu",
+              "modality_dropout": 0.25, "use_numeric_ple": False}
+
+    def config(name, options):
+        return Config({"_path": str(tmp_path / f"{name}.py"), "update_readme": False,
+                       "experiment": {"id": name, "seed": 1, "baseline": ""},
+                       "data": {"feature_version": "v1", "train_from": "2026-09-17",
+                                "extra_feature_versions": ["cf1"]},
+                       "nn": {**common, **options}, "hooks": []})
+
+    train(config("E-test-decv2-pre", {"use_tabular": False}))
+    pre_dir = tmp_path / "work" / "runs" / "E-test-decv2-pre" / "model"
+    assert (pre_dir / "model.pt").exists()
+    train(config("E-test-decv2-fine", {"use_tabular": True, "tabular_norm": "log1p",
+                 "tabular_columns": ["cf_sum"], "init_weights": str(pre_dir / "model.pt"),
+                 "mask_cf_on_empty_hist": True, "nonzero_cf_coverage": True, "backbone_lr_mult": 0.2}))
+    fine_run = tmp_path / "work" / "runs" / "E-test-decv2-fine"
+    meta = json.loads((fine_run / "model" / "model.json").read_text())
+    assert meta["params"]["disentangled_tabular"] is True
+    assert meta["params"]["tabular_columns"] == ["cf_sum"]
+    expected = pl.read_parquet(fine_run / "val_pred.parquet")
+    actual = predict_nn(fine_run / "model", "val", device="cpu")
+    joined = expected.join(actual.rename({"score": "again"}), on=["feed_id", "item_id"], validate="1:1")
+    assert joined.height == expected.height
+    np.testing.assert_allclose(joined["score"].to_numpy(), joined["again"].to_numpy(), atol=1e-5)
+    load_embeddings.cache_clear()
+

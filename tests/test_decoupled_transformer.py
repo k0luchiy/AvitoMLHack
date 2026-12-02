@@ -10,8 +10,33 @@ from avito_rank.core.config import Config  # noqa: E402
 from avito_rank.loaders.embeddings import load_embeddings  # noqa: E402
 from avito_rank.nn.decoupled import DecoupledTransformerRanker  # noqa: E402
 from avito_rank.training import train  # noqa: E402
-from avito_rank.training.nn import build_model, nn_config, predict_nn  # noqa: E402
+from avito_rank.training.nn import _COLLAB_PREFIXES, build_model, nn_config, predict_nn  # noqa: E402
 from test_feed_graph import _permute_candidates, make_batch  # noqa: E402
+
+
+_TABULAR_COLUMNS = ("it_n", "cf_sum", "cf_sum_dm", "cf_sum_rk")
+
+
+def _make_disentangled(**kwargs):
+    return DecoupledTransformerRanker(
+        width=16, heads=2, dropout=0.0, enc_layers=1, cross_layers=1, set_layers=1,
+        pair_metrics=2, pair_proj_dim=8, pair_gates=2, disentangled_tabular=True,
+        cf_dropout=0.0, it_dropout=0.0, gd1_dropout=0.0, **kwargs,
+    )
+
+
+def _make_tabular_batch(h=6):
+    batch = make_batch(b=2, c=5, h=h, seed=19)
+    generator = torch.Generator().manual_seed(42)
+    batch["tabular"] = torch.rand(2, 5, len(_TABULAR_COLUMNS), generator=generator) * 8
+    return batch
+
+
+def _activate_collab(model):
+    with torch.no_grad():
+        generator = torch.Generator().manual_seed(57)
+        model.tabular.output.weight.normal_(std=0.2, generator=generator)
+        model.collab_head[-1].weight.normal_(std=0.2, generator=generator)
 
 
 def test_decoupled_forward_backward_permutation_and_no_leakage():
@@ -76,6 +101,112 @@ def test_decoupled_handles_empty_history_and_missing_embeddings():
         out.sum().backward()
         assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
         model.zero_grad()
+
+
+def test_decoupled_phase2_init_weights_zero_delta():
+    phase1 = _make_disentangled().eval()
+    phase2 = _make_disentangled(tabular_columns=_TABULAR_COLUMNS).eval()
+    missing, unexpected = phase2.load_state_dict(phase1.state_dict(), strict=False)
+    assert unexpected == []
+    assert missing and all(name.startswith(_COLLAB_PREFIXES) for name in missing)
+
+    batch = _make_tabular_batch()
+    batch["tabular"][0, 0, 0] = float("nan")
+    batch["tabular"][1, 1, 1] = 1e8
+    with torch.no_grad():
+        phase1_scores = phase1(batch)
+        phase2_scores, content = phase2(batch, return_aux=True)
+    torch.testing.assert_close(phase2_scores, phase1_scores, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(content, phase1_scores, atol=1e-6, rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "invalid_argument"),
+    [
+        ({"cf_dropout": -0.1}, "cf_dropout"),
+        ({"it_dropout": 1.1}, "it_dropout"),
+        ({"gd1_dropout": float("nan")}, "gd1_dropout"),
+        ({"disentangled_tabular": True, "collab_row_dropout": 0.1}, "collab_row_dropout"),
+        ({"disentangled_tabular": True, "tabular_features": 1}, "tabular_features"),
+        ({"tabular_columns": _TABULAR_COLUMNS}, "tabular_columns"),
+    ],
+)
+def test_decoupled_rejects_incompatible_tabular_arguments(kwargs, invalid_argument):
+    with pytest.raises(ValueError, match=invalid_argument):
+        DecoupledTransformerRanker(**kwargs)
+
+
+@pytest.mark.parametrize("h_len", [0, 6])
+def test_decoupled_disentangled_permutation_with_empty_history(h_len):
+    model = _make_disentangled(tabular_columns=_TABULAR_COLUMNS, mask_cf_on_empty_hist=True).eval()
+    _activate_collab(model)
+    batch = _make_tabular_batch(h=h_len)
+    batch["h_pad"].fill_(True)
+    permutation = torch.tensor([4, 1, 0, 3, 2])
+    permuted = _permute_candidates(batch, permutation)
+    with torch.no_grad():
+        scores = model(batch)
+        permuted_scores = model(permuted)
+    valid = ~permuted["c_pad"]
+    assert torch.isfinite(permuted_scores[valid]).all()
+    torch.testing.assert_close(permuted_scores[valid], scores[:, permutation][valid], atol=1e-6, rtol=1e-6)
+
+
+def test_decoupled_collaborative_delta_detaches_backbone():
+    model = _make_disentangled(tabular_columns=_TABULAR_COLUMNS).train()
+    _activate_collab(model)
+    batch = _make_tabular_batch()
+    logits, content = model(batch, return_aux=True)
+    (logits - content)[~batch["c_pad"]].sum().backward()
+
+    collab_grads = []
+    for name, parameter in model.named_parameters():
+        if name.startswith(_COLLAB_PREFIXES):
+            if parameter.grad is not None:
+                collab_grads.append(parameter.grad)
+        else:
+            assert parameter.grad is None or torch.count_nonzero(parameter.grad) == 0, name
+    assert any(torch.count_nonzero(gradient) for gradient in collab_grads)
+    assert all(torch.isfinite(gradient).all() for gradient in collab_grads)
+
+
+def test_decoupled_modality_dropout_only_affects_nonempty_histories():
+    torch.manual_seed(58)
+    model = _make_disentangled(tabular_columns=_TABULAR_COLUMNS).train()
+    batch = _make_tabular_batch()
+    batch["h_pad"][1] = True
+    valid = ~batch["c_pad"]
+
+    with torch.no_grad():
+        baseline = model(batch)
+        floats = batch["floats"].clone()
+        floats[0] = float("nan")
+        user = batch["user"].clone()
+        user[0] = 0.0
+        expected = model({**batch, "floats": floats, "user": user})
+    dropped = model(batch, modality_dropout=1.0)
+    assert torch.isfinite(dropped).all()
+    torch.testing.assert_close(dropped[valid], expected[valid], atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(dropped[1, valid[1]], baseline[1, valid[1]], atol=1e-6, rtol=1e-6)
+    assert not torch.allclose(dropped[0, valid[0]], baseline[0, valid[0]])
+    dropped[valid].sum().backward()
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+
+
+def test_decoupled_masks_cf_for_empty_history_only():
+    torch.manual_seed(59)
+    model = _make_disentangled(tabular_columns=_TABULAR_COLUMNS, mask_cf_on_empty_hist=True).eval()
+    _activate_collab(model)
+    batch = _make_tabular_batch()
+    batch["h_pad"][0] = True
+    perturbed = batch["tabular"].clone()
+    perturbed[..., 1:] += 100
+    with torch.no_grad():
+        scores = model(batch)
+        changed_scores = model({**batch, "tabular": perturbed})
+    torch.testing.assert_close(changed_scores[0], scores[0], atol=1e-6, rtol=1e-6)
+    valid_warm = ~batch["c_pad"][1]
+    assert not torch.allclose(changed_scores[1, valid_warm], scores[1, valid_warm])
 
 
 def test_decoupled_config_build_train_and_predict(tmp_path, monkeypatch):

@@ -5,7 +5,7 @@ Architecture:
 2. SoftPairPooling + Cross-Attn(C -> [U | H]) matches candidates to history without C-C competition.
 3. Set-Attn(C <-> C) models candidate set interactions (no CATEGORY hub nodes).
 
-Uses the same inductive inputs, FP32 PLE-16 numeric context, and TabularEncoder.
+Tabular features can enter candidate tokens directly or feed a separate gated score correction.
 """
 import math
 
@@ -14,6 +14,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .components import (
+    AgingAwareTabularEncoder,
     N_CATEGORIES,
     N_NUMERIC_FEATURES,
     N_SKIP_SCALARS,
@@ -205,12 +206,34 @@ class DecoupledTransformerRanker(nn.Module):
         collab_row_dropout: float = 0.0,
         use_numeric_ple: bool = True,
         numeric_bins=None,
+        disentangled_tabular: bool = False,
+        tabular_columns: tuple[str, ...] | list[str] | None = None,
+        cf_dropout: float = 0.35,
+        it_dropout: float = 0.20,
+        gd1_dropout: float = 0.25,
+        nonzero_cf_coverage: bool = False,
+        mask_cf_on_empty_hist: bool = False,
     ):
         super().__init__()
         if tabular_norm not in ("none", "log1p"):
             raise ValueError("tabular_norm must be 'none' or 'log1p'")
-        if not 0.0 <= float(collab_row_dropout) <= 1.0:
-            raise ValueError(f"collab_row_dropout must be in [0, 1], got {collab_row_dropout}")
+        for name, prob in (
+            ("collab_row_dropout", collab_row_dropout),
+            ("cf_dropout", cf_dropout),
+            ("it_dropout", it_dropout),
+            ("gd1_dropout", gd1_dropout),
+        ):
+            if not 0.0 <= float(prob) <= 1.0:
+                raise ValueError(f"{name} must be in [0, 1], got {prob}")
+        cols = tuple(tabular_columns or ())
+        self.disentangled_tabular = bool(disentangled_tabular)
+        if self.disentangled_tabular:
+            if collab_row_dropout > 0.0:
+                raise ValueError("disentangled_tabular requires collab_row_dropout=0")
+            if tabular_features != 0:
+                raise ValueError("disentangled_tabular requires tabular_features=0")
+        elif cols:
+            raise ValueError("tabular_columns requires disentangled_tabular=True")
         if min(enc_layers, cross_layers, set_layers) < 0:
             raise ValueError("enc_layers, cross_layers and set_layers must be nonnegative")
         self.width = width
@@ -254,6 +277,22 @@ class DecoupledTransformerRanker(nn.Module):
         score_in = width + (N_SKIP_SCALARS if use_numeric_ple else 0)
         self.score = nn.Sequential(nn.Linear(score_in, width), nn.GELU(), nn.Linear(width, 1))
 
+        if cols:
+            self.tabular = AgingAwareTabularEncoder(
+                cols, width, cf_dropout=cf_dropout, it_dropout=it_dropout, gd1_dropout=gd1_dropout,
+                nonzero_cf_coverage=nonzero_cf_coverage, mask_cf_on_empty_hist=mask_cf_on_empty_hist,
+            )
+            half_heads = heads // 2
+            collab_heads = half_heads if half_heads >= 1 and width % half_heads == 0 else heads
+            self.collab_set = DecoupledAttentionLayer(width, collab_heads, dropout, is_cross=False)
+            self.collab_norm = RMSNorm(width)
+            self.collab_head = nn.Sequential(nn.Linear(width, width // 2), nn.GELU(), nn.Linear(width // 2, 1))
+            nn.init.zeros_(self.collab_head[-1].weight)
+            nn.init.zeros_(self.collab_head[-1].bias)
+            self.coverage_gate = nn.Sequential(nn.Linear(6, 32), nn.GELU(), nn.Linear(32, 1))
+        else:
+            self.collab_set = self.collab_norm = self.collab_head = self.coverage_gate = None
+
         init_token_scales(
             self.item, self.user,
             (self.category, self.event_type, self.event_source, self.recency,
@@ -266,17 +305,34 @@ class DecoupledTransformerRanker(nn.Module):
         hot = F.one_hot(category.clamp(0, N_CATEGORIES - 1).long(), N_CATEGORIES).float()
         return hot * valid_cat[..., None].float()
 
-    def forward(self, batch: dict) -> torch.Tensor:
+    def forward(
+        self, batch: dict, *, return_aux: bool = False, modality_dropout: float = 0.0,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         c_pad, h_pad = batch["c_pad"], batch["h_pad"]
         b, c_len = c_pad.shape
         h_len = h_pad.shape[1]
         device = c_pad.device
 
-        c_emb, h_emb, user = normalize_feed_vectors(batch)
-        c_count = (~c_pad).sum(1).clamp(max=300)
-        h_count = (~h_pad).sum(1).clamp(max=MAX_HISTORY)
         c_valid = ~c_pad
         h_valid = ~h_pad
+        c_count = c_valid.sum(1).clamp(max=300)
+        h_count = h_valid.sum(1).clamp(max=MAX_HISTORY)
+
+        if not 0.0 <= modality_dropout <= 1.0:
+            raise ValueError(f"modality_dropout must be in [0, 1], got {modality_dropout}")
+        floats_linear = torch.nan_to_num(batch["floats"].float(), nan=0.0, posinf=0.0, neginf=0.0)
+        aug_batch = batch
+        if self.training and modality_dropout > 0.0:
+            drop_mod = (torch.rand(b, device=device) < modality_dropout) & (h_count > 0)
+            if drop_mod.any():
+                floats_linear = floats_linear.masked_fill(drop_mod[:, None, None], 0.0)
+                floats_num = batch["floats"].float().masked_fill(drop_mod[:, None, None], float("nan"))
+                aug_batch = {
+                    **batch,
+                    "floats": floats_num,
+                    "user": batch["user"].masked_fill(drop_mod[:, None], 0),
+                }
+        c_emb, h_emb, user = normalize_feed_vectors(aug_batch)
 
         # --- Stage 1: HistoryEncoder([U | H]) ---
         positions = ((~h_pad).cumsum(1) - 1).clamp(0, MAX_HISTORY - 1)
@@ -308,19 +364,21 @@ class DecoupledTransformerRanker(nn.Module):
             memory = layer(memory, cos_mm, same_mm, enc_mask)
 
         # --- Stage 2: Candidate tokens + PLE-16 + Tabular + SoftPairPooling + Cross-Attn ---
+        cat_emb_c = self.category((batch["category"] + 128).clamp(0, N_CATEGORY - 1))
+        feed_emb_c = self.feed_length(c_count)[:, None]
         c_tokens = (
             self.item(c_emb)
-            + self.category((batch["category"] + 128).clamp(0, N_CATEGORY - 1))
+            + cat_emb_c
             + self.missing(batch["c_missing"].long().clamp(0, 1))
-            + self.floats(torch.nan_to_num(batch["floats"].float(), nan=0.0, posinf=0.0, neginf=0.0))
-            + self.feed_length(c_count)[:, None]
+            + self.floats(floats_linear)
+            + feed_emb_c
             + self.type_emb.weight[2]
         )
         skip_scalars = None
         if self.numeric is not None:
-            numeric, skip_scalars = compute_feed_numeric_features(batch, c_emb, user, h_emb)
+            numeric, skip_scalars = compute_feed_numeric_features(aug_batch, c_emb, user, h_emb)
             c_tokens = c_tokens + self.numeric(numeric)
-        if self.tabular is not None:
+        if self.tabular is not None and not self.disentangled_tabular:
             tabular = batch["tabular"].float()
             if self.tabular_norm == "log1p":
                 c_tokens = c_tokens + self.tabular(tabular)
@@ -363,7 +421,23 @@ class DecoupledTransformerRanker(nn.Module):
         for layer in self.set_layers:
             c_tokens = layer(c_tokens, cos_cc, same_cc, set_mask)
 
-        c_out = self.norm(c_tokens)
-        if skip_scalars is not None:
-            c_out = torch.cat([c_out, skip_scalars.to(c_out.dtype)], dim=-1)
-        return self.score(c_out).squeeze(-1)
+        c_norm = self.norm(c_tokens)
+        head_in = torch.cat([c_norm, skip_scalars.to(c_norm.dtype)], dim=-1) if skip_scalars is not None else c_norm
+        s_content = self.score(head_in).squeeze(-1)
+        if not self.disentangled_tabular or self.tabular is None:
+            return (s_content, s_content) if return_aux else s_content
+
+        # Stage 4 uses detached context so gradients from the correction stay in the collaborative stream.
+        h_empty = h_count == 0
+        tab_emb, cov = self.tabular(batch["tabular"].float(), c_pad, h_empty=h_empty)
+        collab_tokens = tab_emb + 0.1 * c_norm.detach() + cat_emb_c.detach() + feed_emb_c.detach()
+        collab_tokens = self.collab_set(collab_tokens, cos_cc, same_cc, set_mask)
+        delta_collab = self.collab_head(self.collab_norm(collab_tokens)).squeeze(-1)
+
+        log_c = torch.log1p(c_count.float()) / math.log(301.0)
+        log_h = torch.log1p(h_count.float()) / math.log(MAX_HISTORY + 1.0)
+        feed_context = torch.stack([h_empty.float(), log_c, log_h], dim=-1)
+        gate_in = torch.cat([cov, feed_context[:, None, :].expand(-1, c_len, -1)], dim=-1)
+        gate = torch.sigmoid(self.coverage_gate(gate_in.to(self.coverage_gate[0].weight.dtype))).squeeze(-1)
+        logits = s_content + gate * delta_collab
+        return (logits, s_content) if return_aux else logits
