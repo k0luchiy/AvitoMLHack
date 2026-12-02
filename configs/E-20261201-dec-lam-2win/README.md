@@ -1,7 +1,7 @@
 ---
 id: E-20261201-dec-lam-2win
 hypothesis: H-077
-status: draft
+status: abandoned
 owner: k0luchiy
 created: 2026-12-01
 baseline: E-20261129-decoupled-lambda-ndcg
@@ -35,4 +35,5 @@ _Заполняется автоматически `tools/train.py`._
 
 ## Выводы и решение
 
-Заполняется после завершения.
+Задача **не стартовала**: снята вместе с остальными 2-оконными при освобождении `tesla-a101`
+под чужую `vasp_gpu` 02.12 в 02:39. Результата нет.

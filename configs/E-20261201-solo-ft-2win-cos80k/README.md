@@ -1,11 +1,11 @@
 ---
 id: E-20261201-solo-ft-2win-cos80k
 hypothesis: H-080
-status: draft
+status: abandoned
 owner: k0luchiy
 created: 2026-12-01
 baseline: E-20261201-solo-ft-2win
-decision: null
+decision: inconclusive
 public_ndcg: null
 val_ndcg: null
 delta: null
@@ -35,4 +35,7 @@ _Заполняется автоматически `tools/train.py`._
 
 ## Выводы и решение
 
-Заполняется после завершения.
+Прогон **принудительно отменён снаружи** 02.12 в 02:39 вместе с `solo-2win`.
+Успел дойти до **30k / 80k**, best **0.38999 @20k**. На равных 20k (1.28M лент) это +0.0004
+к baseline (0.38958), но к 30k уже 0.38994 против 0.39096 (−0.0010). Расписание 80k не доиграло,
+поэтому `inconclusive`.

@@ -1,11 +1,11 @@
 ---
 id: E-20261201-solo-ft-2win
 hypothesis: H-080
-status: draft
+status: abandoned
 owner: k0luchiy
 created: 2026-12-01
 baseline: E-20261130-solo-finetune-v2
-decision: null
+decision: inconclusive
 public_ndcg: null
 val_ndcg: null
 delta: null
@@ -36,4 +36,7 @@ _Заполняется автоматически `tools/train.py`._
 
 ## Выводы и решение
 
-Заполняется после завершения.
+Прогон **принудительно отменён снаружи** 02.12 в 02:39 (на `tesla-a101` запустилась чужая `vasp_gpu`, u2626).
+Успел дойти до **30k / 200k** шагов, best **0.38996 @30k**. Для сравнения: `solo-finetune-v2`
+на тех же 30k (1.92M лент) даёт **0.39096**, то есть на текущей точке два окна проигрывают **−0.0010**.
+Полного вывода по H-080 нет: бюджет не пройден даже наполовину; решение — `inconclusive`.
