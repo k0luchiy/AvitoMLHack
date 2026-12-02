@@ -61,9 +61,10 @@ DECOUPLED_ONLY_DEFAULTS = dict(
     pair_metrics=4, pair_proj_dim=48, pair_gates=4,
 )
 SOLO_ONLY_DEFAULTS = dict(
-    num_intents=12, hybrid_hstu=False,
+    num_intents=12, hybrid_hstu=False, hstu_min_denom=1.0,
     cf_dropout=0.35, it_dropout=0.20, gd1_dropout=0.25,
     empty_hist_prob=0.04, hist_event_dropout=0.10,
+    nonzero_cf_coverage=False, mask_cf_on_empty_hist=False,
     aux_content_weight=0.2,
 )
 DEFAULTS = {
@@ -95,9 +96,10 @@ SOLO_KEYS = (
     "width", "heads", "dropout",
     "enc_layers", "cross_layers", "set_layers",
     "num_intents", "pair_metrics", "pair_proj_dim", "pair_gates",
-    "hybrid_hstu", "candidate_attention", "use_numeric_ple", "numeric_bins",
+    "hybrid_hstu", "hstu_min_denom", "candidate_attention", "use_numeric_ple", "numeric_bins",
     "tabular_columns", "cf_dropout", "it_dropout", "gd1_dropout",
     "empty_hist_prob", "hist_event_dropout",
+    "nonzero_cf_coverage", "mask_cf_on_empty_hist",
 )
 
 GRAPH_DEFAULTS = dict(
@@ -121,9 +123,10 @@ SOLO_DEFAULTS = dict(
     width=256, heads=8, dropout=0.1,
     enc_layers=2, cross_layers=2, set_layers=3,
     num_intents=12, pair_metrics=4, pair_proj_dim=48, pair_gates=4,
-    hybrid_hstu=False, candidate_attention=True, use_numeric_ple=True,
+    hybrid_hstu=False, hstu_min_denom=1.0, candidate_attention=True, use_numeric_ple=True,
     cf_dropout=0.35, it_dropout=0.20, gd1_dropout=0.25,
     empty_hist_prob=0.04, hist_event_dropout=0.10,
+    nonzero_cf_coverage=False, mask_cf_on_empty_hist=False,
     aux_content_weight=0.2, backbone_lr_mult=1.0,
     lr=5e-4, weight_decay=0.05, warmup=2000,
     ema=0.9995, betas=(0.9, 0.98), attention_budget=1_500_000,
@@ -221,6 +224,9 @@ def nn_config(cfg: Config) -> dict:
         for key in ("cf_dropout", "it_dropout", "gd1_dropout", "empty_hist_prob", "hist_event_dropout"):
             if not 0.0 <= float(params[key]) <= 1.0:
                 raise ValueError(f"nn.{key} must be in [0, 1]")
+        hstu_min_denom = float(params["hstu_min_denom"])
+        if not np.isfinite(hstu_min_denom) or hstu_min_denom < 1.0:
+            raise ValueError("nn.hstu_min_denom must be finite and >= 1.0")
         if float(params["aux_content_weight"]) < 0.0:
             raise ValueError("nn.aux_content_weight must be nonnegative")
         if float(params["backbone_lr_mult"]) <= 0.0:

@@ -128,6 +128,123 @@ class PiecewiseLinearEncoder(nn.Module):
         return self.output(self.input(encoded.to(self.input[0].weight.dtype)))
 
 
+def _feed_dm_rk(values: torch.Tensor, valid: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute within-feed mean-deviation (_dm) and normalized rank (_rk) in O(B * N log N)."""
+    v = values.float()
+    count = valid.sum(dim=1, keepdim=True).clamp_min(1).float()
+    mean = torch.where(valid, v, 0.0).sum(dim=1, keepdim=True) / count
+    dm = torch.where(valid, v - mean, float("nan"))
+
+    v_masked = v.masked_fill(~valid, float("inf")).contiguous()
+    sorted_v, _ = v_masked.sort(dim=-1)
+    left_idx = torch.searchsorted(sorted_v, v_masked, right=False)
+    right_idx = torch.searchsorted(sorted_v, v_masked, right=True)
+    rank = (0.5 * (left_idx + right_idx) + 0.5) / count
+    rk = torch.where(valid, rank, float("nan"))
+    return dm, rk
+
+
+class AgingAwareTabularEncoder(nn.Module):
+    """Independent cf/it/gd1 dropout during training with exact on-the-fly _dm/_rk recomputation."""
+
+    def __init__(
+        self,
+        tabular_columns: tuple[str, ...],
+        width: int,
+        cf_dropout: float = 0.35,
+        it_dropout: float = 0.20,
+        gd1_dropout: float = 0.25,
+        nonzero_cf_coverage: bool = False,
+        mask_cf_on_empty_hist: bool = False,
+    ):
+        super().__init__()
+        self.columns = tuple(tabular_columns)
+        self.cf_dropout = float(cf_dropout)
+        self.it_dropout = float(it_dropout)
+        self.gd1_dropout = float(gd1_dropout)
+        self.nonzero_cf_coverage = bool(nonzero_cf_coverage)
+        self.mask_cf_on_empty_hist = bool(mask_cf_on_empty_hist)
+
+        name_to_idx = {name: i for i, name in enumerate(self.columns)}
+        self.it_idx = [i for i, c in enumerate(self.columns) if c.startswith("it_")]
+        self.cf_idx = [i for i, c in enumerate(self.columns) if c.startswith("cf_")]
+        self.cf_raw_idx = [i for i in self.cf_idx if not self.columns[i].endswith(("_dm", "_rk"))]
+        self.gd1_idx = [i for i, c in enumerate(self.columns) if c.startswith("gd1_")]
+
+        # Group derived (_dm, _rk) columns by their base column to compute each O(N log N) rank once.
+        derived_by_src: dict[int, list[tuple[int, str]]] = {}
+        for i, col in enumerate(self.columns):
+            if col.endswith("_dm") and col[:-3] in name_to_idx:
+                derived_by_src.setdefault(name_to_idx[col[:-3]], []).append((i, "dm"))
+            elif col.endswith("_rk") and col[:-3] in name_to_idx:
+                derived_by_src.setdefault(name_to_idx[col[:-3]], []).append((i, "rk"))
+        self.derived_by_src = list(derived_by_src.items())
+
+        t = len(self.columns)
+        self.input = nn.Sequential(nn.Linear(2 * t, width), nn.LayerNorm(width), nn.GELU())
+        self.output = nn.Linear(width, width)
+        nn.init.zeros_(self.output.weight)
+        nn.init.zeros_(self.output.bias)
+
+    def prepare_inputs(
+        self,
+        values: torch.Tensor,
+        c_pad: torch.Tensor,
+        h_empty: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Apply empty-history/block-wise aging dropout, recompute _dm/_rk, and return (encoded, cov)."""
+        with torch.autocast(device_type=values.device.type, enabled=False):
+            v = values.float().clone()
+            if self.mask_cf_on_empty_hist and h_empty is not None and self.cf_idx:
+                v[:, :, self.cf_idx] = v[:, :, self.cf_idx].masked_fill(
+                    h_empty.bool()[:, None, None], float("nan")
+                )
+            if self.training:
+                b, n, _ = v.shape
+                for idxs, prob in (
+                    (self.cf_idx, self.cf_dropout),
+                    (self.it_idx, self.it_dropout),
+                    (self.gd1_idx, self.gd1_dropout),
+                ):
+                    if idxs and prob > 0.0:
+                        drop = torch.rand((b, n), device=v.device) < prob
+                        v[:, :, idxs] = v[:, :, idxs].masked_fill(drop[..., None], float("nan"))
+
+                valid_c = ~c_pad
+                for src, targets in self.derived_by_src:
+                    base = v[:, :, src]
+                    dm, rk = _feed_dm_rk(base, valid_c & torch.isfinite(base))
+                    for dst, kind in targets:
+                        v[:, :, dst] = dm if kind == "dm" else rk
+
+            missing = ~torch.isfinite(v)
+            clean = torch.where(missing, torch.zeros_like(v), v)
+            clean = clean.sign() * torch.log1p(clean.abs())
+
+            def _has(idxs: list[int]) -> torch.Tensor:
+                if not idxs:
+                    return torch.zeros(v.shape[:2], device=v.device, dtype=torch.float32)
+                return (~missing[:, :, idxs]).any(dim=-1).float()
+
+            if self.nonzero_cf_coverage and self.cf_raw_idx:
+                has_cf = ((~missing[:, :, self.cf_raw_idx]) & (v[:, :, self.cf_raw_idx] > 0.0)).any(dim=-1).float()
+            else:
+                has_cf = _has(self.cf_idx)
+
+            cov = torch.stack([_has(self.it_idx), has_cf, _has(self.gd1_idx)], dim=-1)
+            encoded = torch.cat([clean, missing.float()], dim=-1)
+        return encoded, cov
+
+    def forward(
+        self,
+        values: torch.Tensor,
+        c_pad: torch.Tensor,
+        h_empty: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        encoded, cov = self.prepare_inputs(values, c_pad, h_empty=h_empty)
+        return self.output(self.input(encoded.to(self.input[0].weight.dtype))), cov
+
+
 def normalize_pointwise_mode(pointwise) -> str:
     if pointwise is False or pointwise is None or pointwise == "softmax":
         return "softmax"
