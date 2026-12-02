@@ -467,6 +467,30 @@ def _resolve_init_weights(value: str | Path | None) -> Path | None:
     raise FileNotFoundError(f"init_weights checkpoint not found: {value!r}")
 
 
+def _stream_seed(seed: int, start_step: int) -> int:
+    """Shift the train stream seed on resume so shard and feed order do not replay from step 0."""
+    return seed if start_step == 0 else seed + 1_000_003 * start_step
+
+
+def _restore_ema_state(ema: AveragedModel, resume_state: dict) -> None:
+    """Restore EMA weights and n_averaged from current, full-state, or legacy checkpoints."""
+    ema_state = resume_state.get("ema")
+    if ema_state is None:
+        return
+    has_module_prefix = any(key.startswith("module.") for key in ema_state)
+    if has_module_prefix:
+        ema.load_state_dict(ema_state)
+    else:
+        ema.module.load_state_dict(ema_state)
+    n_avg = resume_state.get("ema_n_averaged")
+    if n_avg is None and has_module_prefix:
+        n_avg = ema_state.get("n_averaged")
+    step = int(resume_state["step"])
+    if n_avg is None or (int(n_avg) == 0 and step > 0):
+        n_avg = max(1, step)
+    ema.n_averaged.fill_(int(n_avg))
+
+
 def _plain(value):
     """Convert numpy scalars/arrays recursively so checkpoints load with weights_only=True."""
     if isinstance(value, dict):
@@ -593,6 +617,7 @@ def train_nn(cfg: Config) -> dict:
     resume_state = (
         torch.load(resume_path, map_location="cpu", weights_only=True) if resume_path is not None else None
     )
+    start_step = int(resume_state["step"]) if resume_state is not None else 0
     files = impression_files("train")
     if params["train_files"]:
         files = files[: params["train_files"]]
@@ -600,6 +625,7 @@ def train_nn(cfg: Config) -> dict:
         raise ValueError("No train shards available")
     out, sink, seed = prepare_run(cfg)
     torch.manual_seed(seed)
+    stream_seed = _stream_seed(seed, start_step)
     device = torch.device(params["device"] if torch.cuda.is_available() or params["device"] == "cpu" else "cpu")
     amp = bool(params["amp"]) and device.type == "cuda"
     eval_amp = amp and not full
@@ -615,7 +641,7 @@ def train_nn(cfg: Config) -> dict:
                     [HOOKS.build(h) for h in cfg.hooks], keep_last=mono)
 
     budget = params["attention_budget"] if full else None
-    stream = TrainFeeds(files, params["batch_feeds"], params["neg_per_feed"], seed, train_cap_t1=train_cap_t1,
+    stream = TrainFeeds(files, params["batch_feeds"], params["neg_per_feed"], stream_seed, train_cap_t1=train_cap_t1,
                         data_cfg=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
                         full_batches_only=not full, buffer_feeds=params["buffer_feeds"])
     workers = min(params["workers"], len(files))
@@ -671,28 +697,36 @@ def train_nn(cfg: Config) -> dict:
     optimizer = optimizer_for(model, params, full)
     base_lrs = [group["lr"] for group in optimizer.param_groups]
 
-    start_step, feeds_seen, rows_seen, best_state = 0, 0, 0, None
+    feeds_seen, rows_seen, best_state, best_ema_n_averaged = 0, 0, None, None
     if resume_state is not None:
         model.load_state_dict(resume_state["model"])
-        if ema is not None and resume_state.get("ema") is not None:
-            ema.module.load_state_dict(resume_state["ema"])
+        if ema is not None:
+            _restore_ema_state(ema, resume_state)
         optimizer.load_state_dict(resume_state["optimizer"])
         # Re-apply the current config's base LR: the new schedule may have a different
         # total budget (e.g. extend 100k -> 200k), so the checkpoint's last LR is not a base.
         for group, base_lr in zip(optimizer.param_groups, base_lrs):
             group["lr"] = base_lr
             group["initial_lr"] = base_lr
-        start_step = int(resume_state["step"])
         feeds_seen = int(resume_state.get("feeds_seen", 0))
         rows_seen = int(resume_state.get("rows_seen", 0))
         if resume_state.get("best"):
             runner.best = resume_state["best"]
         runner.evals_since_best = int(resume_state.get("evals_since_best", 0))
         best_state = resume_state.get("best_state")
+        if ema is not None and best_state is not None:
+            best_ema_n_averaged = (
+                int(resume_state["ema_n_averaged"])
+                if resume_state.get("ema_n_averaged") is not None and int(runner.best["step"]) == start_step
+                else max(1, int(runner.best["step"]))
+            )
         best_pred = resume_state.get("best_pred")
         if best_pred is not None:
             runner.best_pred = best_pred.cpu().numpy() if torch.is_tensor(best_pred) else np.asarray(best_pred)
-        logger.info(f"resume_from {resume_path}: step {start_step}, feeds {feeds_seen}, rows {rows_seen}")
+        logger.info(
+            f"resume_from {resume_path}: step {start_step}, feeds {feeds_seen}, rows {rows_seen}, "
+            f"stream_seed {stream_seed}"
+        )
 
     total = params["max_steps"]
     if start_step >= total:
@@ -733,14 +767,18 @@ def train_nn(cfg: Config) -> dict:
             {k: v.detach().cpu() for k, v in ema.module.state_dict().items()}
             if ema is not None else None
         )
+        ema_n_averaged = int(ema.n_averaged.item()) if ema is not None else None
         if kind == "best":
             if best_state is None:
                 return
             model_state = best_state
             ema_state = best_state
+            if ema is not None:
+                ema_n_averaged = best_ema_n_averaged if best_ema_n_averaged is not None else max(1, int(step))
         state = {
             "model": model_state,
             "ema": ema_state,
+            "ema_n_averaged": ema_n_averaged,
             "optimizer": _plain(optimizer.state_dict()),
             "step": step,
             "feeds_seen": feeds_seen,
@@ -829,6 +867,8 @@ def train_nn(cfg: Config) -> dict:
             ]))
             if runner.best["step"] != previous:
                 best_state = copy.deepcopy({k: v.detach().cpu() for k, v in evaluated.state_dict().items()})
+                if ema is not None:
+                    best_ema_n_averaged = int(ema.n_averaged.item())
             if save_best:
                 save_checkpoint(runner.best["step"], kind="best")
             model.train()

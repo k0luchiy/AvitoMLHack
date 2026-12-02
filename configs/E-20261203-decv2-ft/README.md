@@ -26,7 +26,7 @@ H‑081. Отдельная табличная поправка повышает
 
 ## Критерий успеха
 
-Полный val NDCG ≥ 0.39000, NDCG на `history=0` ≥ 0.370, Spearman с `E-20261130-solo-finetune-v2` ≤ 0.90 и положительный LOO-вклад при добавлении модели в `E-20261130-blend-all-diverse`. Для aged-val (H‑025) повторить предсказания с `data.eval_item_stats_until=2026-09-15` и `data.extra_feature_versions=["cf1-aged"]`. Сравнить с базой на такой же версии aged-val.
+Полный val NDCG ≥ 0.39000, NDCG на `history=0` ≥ 0.370, Spearman с `E-20261130-solo-finetune-v2` ≤ 0.90 и положительный LOO-вклад при добавлении модели в `E-20261130-blend-all-diverse`. Для aged-val (H‑025) повторить предсказания с `data.eval_item_stats_until=2026-09-11` и `data.extra_feature_versions=["cf1-aged"]`. Сравнить с базой на такой же версии aged-val.
 
 ## Результаты
 
