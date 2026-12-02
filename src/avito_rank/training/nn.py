@@ -44,7 +44,7 @@ SHARED_DEFAULTS = dict(
     lr=1e-3, weight_decay=1e-4, warmup=500, max_steps=30000, eval_every=1000, batch_feeds=64,
     eval_batch_feeds=128, neg_per_feed=0, train_files=0, workers=4, prefetch_factor=2,
     device="cuda", amp=True, grad_clip=1.0, train_cap_t1=None, save_every=10000,
-    resume_from=None, backbone_lr_mult=1.0,
+    resume_from=None, backbone_lr_mult=1.0, buffer_feeds=None,
 )
 MONO_ONLY_DEFAULTS = dict(
     history_sees_candidates=False, history_attention=True, use_tabular=False,
@@ -251,6 +251,8 @@ def nn_config(cfg: Config) -> dict:
         raise ValueError("nn.backbone_lr_mult must be positive")
     if any(params[key] < 1 for key in ("max_steps", "eval_every", "batch_feeds", "eval_batch_feeds")):
         raise ValueError("nn max_steps, eval_every, batch_feeds and eval_batch_feeds must be positive")
+    if params["buffer_feeds"] is not None and params["buffer_feeds"] < params["batch_feeds"]:
+        raise ValueError("nn.buffer_feeds must be at least nn.batch_feeds")
     if any(params[key] < 0 for key in ("train_files", "workers", "save_every")):
         raise ValueError("nn train_files, workers and save_every must be nonnegative")
     return params
@@ -276,10 +278,13 @@ class TrainFeeds(IterableDataset):
 
     def __init__(self, paths: list[Path], batch_feeds: int, neg_per_feed: int, seed: int, *,
                  train_cap_t1=None, data_cfg=None, tabular_columns=None, attention_budget=None,
-                 full_batches_only=True):
+                 full_batches_only=True, buffer_feeds: int | None = None):
         self.paths, self.batch_feeds, self.neg_per_feed, self.seed = paths, batch_feeds, neg_per_feed, seed
         self.train_cap_t1, self.data_cfg, self.tabular_columns = train_cap_t1, data_cfg, tabular_columns
         self.attention_budget, self.full_batches_only = attention_budget, full_batches_only
+        self.buffer_feeds = int(buffer_feeds or 4 * batch_feeds)
+        if self.buffer_feeds < batch_feeds:
+            raise ValueError("buffer_feeds must be at least batch_feeds")
 
     def __iter__(self):
         info = get_worker_info()
@@ -296,16 +301,17 @@ class TrainFeeds(IterableDataset):
                 positives = np.add.reduceat(block.target.astype(np.int64), block.c_off[:-1])
                 feeds = rng.permutation(np.flatnonzero(positives > 0))
                 stop = len(feeds) - self.batch_feeds + 1 if self.full_batches_only else len(feeds)
-                for start in range(0, stop, self.batch_feeds):
-                    group = feeds[start:start + self.batch_feeds]
+                for start in range(0, stop, self.batch_feeds if self.full_batches_only else self.buffer_feeds):
                     emitted = True
                     if self.full_batches_only:
-                        yield collate(block, group, self.neg_per_feed, rng)
-                    else:
-                        if self.attention_budget is not None:
-                            group = group_by_lengths(block, group)
-                        yield [collate(block, batch) for batch in
-                               feed_batches(block, group, self.batch_feeds, self.attention_budget)]
+                        yield collate(block, feeds[start:start + self.batch_feeds], self.neg_per_feed, rng)
+                        continue
+                    # Length-bucketed pooling: sort a 4x batch pool, then shuffle the resulting
+                    # batches. Similar-length feeds share a padded batch, so less compute is wasted.
+                    pool = group_by_lengths(block, feeds[start:start + self.buffer_feeds])
+                    batches = list(feed_batches(block, pool, self.batch_feeds, self.attention_budget))
+                    for index in rng.permutation(len(batches)):
+                        yield [collate(block, batches[index])]
             if not emitted:
                 raise ValueError(f"train worker {worker}: no usable batches in {len(mine)} shards")
 
@@ -577,7 +583,7 @@ def train_nn(cfg: Config) -> dict:
     budget = params["attention_budget"] if full else None
     stream = TrainFeeds(files, params["batch_feeds"], params["neg_per_feed"], seed, train_cap_t1=train_cap_t1,
                         data_cfg=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
-                        full_batches_only=not full)
+                        full_batches_only=not full, buffer_feeds=params["buffer_feeds"])
     workers = min(params["workers"], len(files))
     loader = DataLoader(stream, batch_size=None, num_workers=workers, pin_memory=device.type == "cuda",
                         prefetch_factor=params["prefetch_factor"] if workers else None, persistent_workers=bool(workers),
