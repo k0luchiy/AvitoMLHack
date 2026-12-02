@@ -58,21 +58,24 @@ GRAPH_ONLY_DEFAULTS = dict(
 )
 DECOUPLED_ONLY_DEFAULTS = dict(
     enc_layers=2, cross_layers=2, set_layers=2,
-    pair_metrics=4, pair_proj_dim=48, pair_gates=4,
+    pair_metrics=4, pair_proj_dim=48, pair_gates=4, disentangled_tabular=False,
 )
 SOLO_ONLY_DEFAULTS = dict(
     num_intents=12, hybrid_hstu=False, hstu_min_denom=1.0,
-    cf_dropout=0.35, it_dropout=0.20, gd1_dropout=0.25,
     empty_hist_prob=0.04, hist_event_dropout=0.10,
-    nonzero_cf_coverage=False, mask_cf_on_empty_hist=False,
-    aux_content_weight=0.2,
 )
+COLLAB_STREAM_DEFAULTS = dict(
+    cf_dropout=0.35, it_dropout=0.20, gd1_dropout=0.25,
+    nonzero_cf_coverage=False, mask_cf_on_empty_hist=False, aux_content_weight=0.2,
+)
+COLLAB_ENCODER_KEYS = tuple(key for key in COLLAB_STREAM_DEFAULTS if key != "aux_content_weight")
 DEFAULTS = {
     **SHARED_DEFAULTS,
     **MONO_ONLY_DEFAULTS,
     **GRAPH_ONLY_DEFAULTS,
     **DECOUPLED_ONLY_DEFAULTS,
     **SOLO_ONLY_DEFAULTS,
+    **COLLAB_STREAM_DEFAULTS,
 }
 
 MODEL_KEYS = ("width", "layers", "heads", "dropout", "candidate_attention", "multitask")
@@ -90,7 +93,8 @@ DECOUPLED_KEYS = (
     "enc_layers", "cross_layers", "set_layers",
     "pair_metrics", "pair_proj_dim", "pair_gates",
     "tabular_features", "tabular_norm", "collab_row_dropout",
-    "use_numeric_ple", "numeric_bins",
+    "use_numeric_ple", "numeric_bins", "disentangled_tabular", "tabular_columns",
+    *COLLAB_ENCODER_KEYS,
 )
 SOLO_KEYS = (
     "width", "heads", "dropout",
@@ -124,10 +128,8 @@ SOLO_DEFAULTS = dict(
     enc_layers=2, cross_layers=2, set_layers=3,
     num_intents=12, pair_metrics=4, pair_proj_dim=48, pair_gates=4,
     hybrid_hstu=False, hstu_min_denom=1.0, candidate_attention=True, use_numeric_ple=True,
-    cf_dropout=0.35, it_dropout=0.20, gd1_dropout=0.25,
     empty_hist_prob=0.04, hist_event_dropout=0.10,
-    nonzero_cf_coverage=False, mask_cf_on_empty_hist=False,
-    aux_content_weight=0.2, backbone_lr_mult=1.0,
+    backbone_lr_mult=1.0,
     lr=5e-4, weight_decay=0.05, warmup=2000,
     ema=0.9995, betas=(0.9, 0.98), attention_budget=1_500_000,
 )
@@ -152,13 +154,19 @@ def nn_config(cfg: Config) -> dict:
     if unknown:
         raise ValueError(f"nn: unknown keys {sorted(unknown)}")
     arch = raw.get("arch", SHARED_DEFAULTS["arch"])
+    if arch != "decoupled" and "disentangled_tabular" in raw:
+        raise ValueError(f"nn.disentangled_tabular is not supported for arch={arch!r}")
+    if arch not in ("solo_transformer", "decoupled"):
+        for key in COLLAB_STREAM_DEFAULTS:
+            if key in raw and (arch != "decoder" or raw[key]):
+                raise ValueError(f"nn.{key} is not supported for arch={arch!r}")
     if arch == "mono_neuromorphic":
         for key in (*GRAPH_ONLY_DEFAULTS, *DECOUPLED_ONLY_DEFAULTS, *SOLO_ONLY_DEFAULTS):
             if key in raw:
                 raise ValueError(f"nn.{key} is not supported for arch='mono_neuromorphic'")
         if raw.get("modality_dropout", 0.0) or raw.get("modality_dropout_end") is not None:
             raise ValueError("nn.modality_dropout is only supported for arch='decoder'")
-        strip = set(GRAPH_ONLY_DEFAULTS) | set(DECOUPLED_ONLY_DEFAULTS) | set(SOLO_ONLY_DEFAULTS)
+        strip = set(GRAPH_ONLY_DEFAULTS) | set(DECOUPLED_ONLY_DEFAULTS) | set(SOLO_ONLY_DEFAULTS) | set(COLLAB_STREAM_DEFAULTS)
         params = {k: v for k, v in (DEFAULTS | MONO_DEFAULTS | raw).items() if k not in strip}
         if params["neg_per_feed"] or params["multitask"]:
             raise ValueError("mono_neuromorphic requires full feeds and a single scoring head")
@@ -170,7 +178,7 @@ def nn_config(cfg: Config) -> dict:
         for key in (*DECOUPLED_ONLY_DEFAULTS, *SOLO_ONLY_DEFAULTS):
             if key in raw:
                 raise ValueError(f"nn.{key} is not supported for arch='feed_graph'")
-        strip = set(DECOUPLED_ONLY_DEFAULTS) | set(SOLO_ONLY_DEFAULTS)
+        strip = set(DECOUPLED_ONLY_DEFAULTS) | set(SOLO_ONLY_DEFAULTS) | set(COLLAB_STREAM_DEFAULTS)
         params = {k: v for k, v in (DEFAULTS | GRAPH_DEFAULTS | raw).items() if k not in strip}
         if params["neg_per_feed"] or params["multitask"]:
             raise ValueError("feed_graph requires full feeds and a single scoring head")
@@ -194,8 +202,16 @@ def nn_config(cfg: Config) -> dict:
         params = {k: v for k, v in (DEFAULTS | DECOUPLED_DEFAULTS | raw).items() if k not in strip}
         if params["neg_per_feed"] or params["multitask"]:
             raise ValueError("decoupled requires full feeds and a single scoring head")
-        if raw.get("modality_dropout", 0.0) or raw.get("modality_dropout_end") is not None:
-            raise ValueError("nn.modality_dropout is only supported for arch='decoder'")
+        if params["disentangled_tabular"]:
+            if params["collab_row_dropout"] > 0.0:
+                raise ValueError("nn.collab_row_dropout is incompatible with disentangled_tabular")
+            if params["use_tabular"] and params["tabular_norm"] == "none":
+                raise ValueError("nn.disentangled_tabular requires tabular_norm='log1p' when use_tabular=True")
+        else:
+            for key in COLLAB_STREAM_DEFAULTS:
+                if key in raw:
+                    raise ValueError(f"nn.{key} requires disentangled_tabular for arch='decoupled'")
+                params.pop(key)
         if any(params[k] < 0 for k in ("enc_layers", "cross_layers", "set_layers")):
             raise ValueError("decoupled enc_layers, cross_layers and set_layers must be nonnegative")
         if any(params[k] < 1 for k in ("pair_metrics", "pair_proj_dim", "pair_gates")):
@@ -211,7 +227,7 @@ def nn_config(cfg: Config) -> dict:
         strip = {"typed_edge_bias", "modern_block", "fix_init", "collab_row_dropout",
                  "history_sees_candidates", "history_attention", "numeric",
                  "history_node_dropout", "graph_edge_dropout", "graph_cat_dropout",
-                 "history_window", "history_self_attention", "cat_to_history"}
+                 "history_window", "history_self_attention", "cat_to_history", "disentangled_tabular"}
         params = {k: v for k, v in (DEFAULTS | SOLO_DEFAULTS | raw).items() if k not in strip}
         if params["neg_per_feed"] or params["multitask"]:
             raise ValueError("solo_transformer requires full feeds and a single scoring head")
@@ -221,14 +237,12 @@ def nn_config(cfg: Config) -> dict:
             raise ValueError("solo_transformer enc_layers, cross_layers, set_layers and num_intents must be nonnegative")
         if any(params[k] < 1 for k in ("pair_metrics", "pair_proj_dim", "pair_gates")):
             raise ValueError("solo_transformer pair_metrics, pair_proj_dim and pair_gates must be positive")
-        for key in ("cf_dropout", "it_dropout", "gd1_dropout", "empty_hist_prob", "hist_event_dropout"):
+        for key in ("empty_hist_prob", "hist_event_dropout"):
             if not 0.0 <= float(params[key]) <= 1.0:
                 raise ValueError(f"nn.{key} must be in [0, 1]")
         hstu_min_denom = float(params["hstu_min_denom"])
         if not np.isfinite(hstu_min_denom) or hstu_min_denom < 1.0:
             raise ValueError("nn.hstu_min_denom must be finite and >= 1.0")
-        if float(params["aux_content_weight"]) < 0.0:
-            raise ValueError("nn.aux_content_weight must be nonnegative")
         if float(params["backbone_lr_mult"]) <= 0.0:
             raise ValueError("nn.backbone_lr_mult must be positive")
     elif arch == "decoder":
@@ -237,7 +251,7 @@ def nn_config(cfg: Config) -> dict:
         for key in (*GRAPH_ONLY_DEFAULTS, *DECOUPLED_ONLY_DEFAULTS, *SOLO_ONLY_DEFAULTS):
             if raw.get(key):
                 raise ValueError(f"nn.{key} is not supported for arch='decoder'")
-        strip = set(MONO_ONLY_DEFAULTS) | set(GRAPH_ONLY_DEFAULTS) | set(DECOUPLED_ONLY_DEFAULTS) | set(SOLO_ONLY_DEFAULTS)
+        strip = set(MONO_ONLY_DEFAULTS) | set(GRAPH_ONLY_DEFAULTS) | set(DECOUPLED_ONLY_DEFAULTS) | set(SOLO_ONLY_DEFAULTS) | set(COLLAB_STREAM_DEFAULTS)
         ignored = sorted(set(raw) & strip)
         if ignored:
             logger.warning(f"nn: arch='decoder' ignores arch-specific keys {ignored}")
@@ -245,6 +259,12 @@ def nn_config(cfg: Config) -> dict:
     else:
         raise ValueError(f"nn: unknown architecture {arch!r}")
 
+    if "aux_content_weight" in params:
+        for key in ("cf_dropout", "it_dropout", "gd1_dropout"):
+            if not 0.0 <= float(params[key]) <= 1.0:
+                raise ValueError(f"nn.{key} must be in [0, 1]")
+        if not float(params["aux_content_weight"]) >= 0.0:
+            raise ValueError("nn.aux_content_weight must be nonnegative")
     if not 0.0 <= params["modality_dropout"] <= 1.0:
         raise ValueError("nn.modality_dropout must be in [0, 1]")
     if params["modality_dropout_end"] is not None and not 0.0 <= params["modality_dropout_end"] <= 1.0:
@@ -381,7 +401,14 @@ def build_model(params: dict):
     if arch == "feed_graph":
         return FeedGraphRanker(**{k: kwargs[k] for k in GRAPH_KEYS if k in kwargs})
     if arch == "decoupled":
-        return DecoupledTransformerRanker(**{k: kwargs[k] for k in DECOUPLED_KEYS if k in kwargs})
+        decoupled_kwargs = {k: kwargs[k] for k in DECOUPLED_KEYS if k in kwargs}
+        if decoupled_kwargs.get("disentangled_tabular"):
+            decoupled_kwargs["tabular_columns"] = tuple(decoupled_kwargs.get("tabular_columns") or ())
+            decoupled_kwargs.pop("tabular_features", None)
+        else:
+            for key in ("tabular_columns", *COLLAB_ENCODER_KEYS):
+                decoupled_kwargs.pop(key, None)
+        return DecoupledTransformerRanker(**decoupled_kwargs)
     if arch == "solo_transformer":
         solo_kwargs = {k: kwargs[k] for k in SOLO_KEYS if k in kwargs}
         solo_kwargs["tabular_columns"] = tuple(solo_kwargs.get("tabular_columns") or ())
@@ -545,6 +572,7 @@ def train_nn(cfg: Config) -> dict:
     decoupled = arch == "decoupled"
     solo = arch == "solo_transformer"
     full = mono or graph or decoupled or solo
+    use_aux = solo or (decoupled and params["disentangled_tabular"])
     train_cap_t1 = params["train_cap_t1"]
     tabular = bool(params.get("use_tabular")) if full else False
     tabular_columns = ((params["tabular_columns"] or MONO_TABULAR_COLUMNS) if tabular else None)
@@ -604,12 +632,13 @@ def train_nn(cfg: Config) -> dict:
     elif graph or decoupled or solo:
         keys = GRAPH_KEYS if graph else (DECOUPLED_KEYS if decoupled else SOLO_KEYS)
         model_params = {k: params[k] for k in keys if k in params}
-        if solo:
+        if use_aux:
             model_params.update(
                 arch=arch,
                 tabular_columns=list(tabular_columns) if tabular_columns else None,
             )
         else:
+            model_params.pop("tabular_columns", None)
             model_params.update(arch=arch, tabular_features=len(tabular_columns or []))
         if params.get("use_numeric_ple"):
             pre_bins = None
@@ -750,13 +779,15 @@ def train_nn(cfg: Config) -> dict:
         drop_prob = (
             modality_dropout_prob(step, total, params["modality_dropout"],
                                   params["modality_dropout_end"], params["modality_dropout_decay_frac"])
-            if (not full or solo) else 0.0
+            if (not full or solo or decoupled) else 0.0
         )
         for batch, count in zip(microbatches, counts):
             batch = to_device(batch, device)
             with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp):
-                if solo:
+                if use_aux:
                     scores, s_content = model(batch, return_aux=True, modality_dropout=drop_prob)
+                elif decoupled:
+                    scores = model(batch, modality_dropout=drop_prob)
                 elif full:
                     scores = model(batch)
                 elif params["multitask"]:
@@ -765,7 +796,7 @@ def train_nn(cfg: Config) -> dict:
                     scores = model(batch, modality_dropout=drop_prob)
             keep = ~batch["c_pad"]
             loss = loss_fn(scores.float(), batch["target"], batch["c_pad"])
-            if solo and model.tabular is not None and params["aux_content_weight"] > 0.0:
+            if use_aux and model.tabular is not None and params["aux_content_weight"] > 0.0:
                 loss = loss + float(params["aux_content_weight"]) * loss_fn(
                     s_content.float(), batch["target"], batch["c_pad"]
                 )
