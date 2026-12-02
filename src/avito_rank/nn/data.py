@@ -451,7 +451,12 @@ def collate(block: FeedBlock, feeds: np.ndarray, neg_per_feed: int = 0, rng: np.
 
 def feed_batches(block: FeedBlock, order: np.ndarray, batch_feeds: int,
                  attention_budget: int | None = None):
-    """Yield full-feed batches whose padded attention matrix fits the configured budget."""
+    """Yield full-feed batches no larger than `batch_feeds`.
+
+    `attention_budget` caps the padded attention matrix (1 + candidates + history)^2 of a single
+    feed: a feed above it is emitted alone instead of forcing the whole batch to shrink. The old
+    per-batch interpretation made every step a stack of 4-8 tiny microbatches on real data.
+    """
     if batch_feeds < 1 or (attention_budget is not None and attention_budget < 1):
         raise ValueError("batch_feeds and attention_budget must be positive")
     batch = []
@@ -460,7 +465,7 @@ def feed_batches(block: FeedBlock, order: np.ndarray, batch_feeds: int,
         c = int(block.c_off[feed + 1] - block.c_off[feed])
         h = int(block.h_off[feed + 1] - block.h_off[feed])
         next_c, next_h = max(max_c, c), max(max_h, h)
-        too_large = attention_budget is not None and (len(batch) + 1) * (1 + next_c + next_h) ** 2 > attention_budget
+        too_large = attention_budget is not None and (1 + next_c + next_h) ** 2 > attention_budget
         if batch and (len(batch) == batch_feeds or too_large):
             yield np.asarray(batch, dtype=np.int64)
             batch, max_c, max_h = [], 0, 0

@@ -9,8 +9,9 @@ torch = pytest.importorskip("torch")
 
 from avito_rank.core.config import Config  # noqa: E402
 from avito_rank.loaders.embeddings import load_embeddings  # noqa: E402
-from avito_rank.nn.data import _deduplicate_cache, collate, read_feeds  # noqa: E402
+from avito_rank.nn.data import _deduplicate_cache, collate, feed_batches, read_feeds  # noqa: E402
 from avito_rank.nn.model import NNRanker  # noqa: E402
+from avito_rank.training.nn import nn_config  # noqa: E402
 
 N_ITEMS = 400
 
@@ -322,3 +323,33 @@ def test_modality_dropout_schedule_and_validation():
         nn_config(Config({"nn": {"modality_dropout": 1.2}}))
     with pytest.raises(ValueError, match="decoder"):
         nn_config(Config({"nn": {"arch": "mono_neuromorphic", "modality_dropout": 0.25}}))
+
+def test_feed_batches_attention_budget_is_per_feed(data):
+    root, _ = data
+    block = read_feeds(sorted((root / "competition" / "train" / "impressions").glob("*.parquet")), "train")
+    order = np.arange(min(12, len(block)))
+    assert [len(batch) for batch in feed_batches(block, order, 4, 10**9)] == [4, 4, 4]
+    # A one-element budget cannot fit a whole feed, so every feed travels alone.
+    assert [len(batch) for batch in feed_batches(block, order, 4, 1)] == [1] * 12
+
+
+def test_train_feeds_buffer_feeds_buckets_batches(data):
+    from avito_rank.training.nn import TrainFeeds
+
+    root, _ = data
+    paths = sorted((root / "competition" / "train" / "impressions").glob("*.parquet"))
+    stream = TrainFeeds(paths, batch_feeds=4, neg_per_feed=0, seed=0, data_cfg={},
+                        attention_budget=10**9, full_batches_only=False, buffer_feeds=8)
+    stream_iter = iter(stream)
+    for _ in range(4):
+        loaded = next(stream_iter)
+        assert len(loaded) == 1
+        assert len(loaded[0]["c_pad"]) <= 4
+
+
+def test_buffer_feeds_must_cover_a_batch():
+    params = nn_config(Config({"nn": {"arch": "solo_transformer", "batch_feeds": 4, "buffer_feeds": 8}}))
+    assert params["buffer_feeds"] == 8
+    with pytest.raises(ValueError, match="buffer_feeds"):
+        nn_config(Config({"nn": {"arch": "solo_transformer", "batch_feeds": 8, "buffer_feeds": 4}}))
+
