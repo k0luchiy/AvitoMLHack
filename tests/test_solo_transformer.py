@@ -14,9 +14,16 @@ from avito_rank.features.item_stats import msk_timestamp  # noqa: E402
 from avito_rank.loaders.embeddings import load_embeddings  # noqa: E402
 from avito_rank.losses import HybridListwiseLambdaNDCG, LambdaNDCGLoss  # noqa: E402
 from avito_rank.nn import data as nn_data  # noqa: E402
-from avito_rank.nn.components import N_NUMERIC_FEATURES, _relative_feed_features  # noqa: E402
+from avito_rank.nn import solo_transformer  # noqa: E402
+from avito_rank.nn.components import (  # noqa: E402
+    N_NUMERIC_FEATURES,
+    AgingAwareTabularEncoder as ComponentsAgingAwareTabularEncoder,
+    _feed_dm_rk as components_feed_dm_rk,
+    _relative_feed_features,
+)
 from avito_rank.nn.solo_transformer import (  # noqa: E402
     AgingAwareTabularEncoder,
+    EventConditionedCrossLayer,
     SoloTransformerRanker,
     _feed_dm_rk,
 )
@@ -731,3 +738,404 @@ def test_predict_nn_and_cli_respect_aged_data_override(tmp_path, monkeypatch):
     s_aged = pl.read_parquet(aged_out)["score"].to_numpy()
     assert not np.allclose(s_orig, s_aged)
     load_embeddings.cache_clear()
+
+
+def test_solo_backward_compatibility_and_legacy_model_params(tmp_path, monkeypatch):
+    from test_nn_ranker import write_split
+    from avito_rank.nn import components
+
+    assert AgingAwareTabularEncoder is ComponentsAgingAwareTabularEncoder
+    assert _feed_dm_rk is components_feed_dm_rk
+    assert solo_transformer.AgingAwareTabularEncoder is components.AgingAwareTabularEncoder
+    assert solo_transformer._feed_dm_rk is components._feed_dm_rk
+
+    # Legacy model.json params dictionary without hstu_min_denom / nonzero_cf_coverage / mask_cf_on_empty_hist.
+    legacy_params = {
+        "arch": "solo_transformer",
+        "width": 16,
+        "heads": 4,
+        "dropout": 0.0,
+        "enc_layers": 1,
+        "cross_layers": 1,
+        "set_layers": 1,
+        "num_intents": 4,
+        "pair_metrics": 2,
+        "pair_proj_dim": 8,
+        "pair_gates": 2,
+        "hybrid_hstu": True,
+        "candidate_attention": True,
+        "use_numeric_ple": True,
+        "tabular_columns": list(MONO_TABULAR_COLUMNS),
+        "cf_dropout": 0.0,
+        "it_dropout": 0.0,
+        "gd1_dropout": 0.0,
+        "empty_hist_prob": 0.0,
+        "hist_event_dropout": 0.0,
+    }
+    legacy_model = build_model(legacy_params)
+    assert isinstance(legacy_model, SoloTransformerRanker)
+    assert legacy_model.hstu_min_denom == 1.0
+    assert legacy_model.nonzero_cf_coverage is False
+    assert legacy_model.mask_cf_on_empty_hist is False
+
+    explicit_default = SoloTransformerRanker(
+        width=16, heads=4, dropout=0.0, enc_layers=1, cross_layers=1, set_layers=1,
+        num_intents=4, pair_metrics=2, pair_proj_dim=8, pair_gates=2,
+        hybrid_hstu=True, hstu_min_denom=1.0, candidate_attention=True, use_numeric_ple=True,
+        tabular_columns=MONO_TABULAR_COLUMNS, cf_dropout=0.0, it_dropout=0.0, gd1_dropout=0.0,
+        empty_hist_prob=0.0, hist_event_dropout=0.0,
+        nonzero_cf_coverage=False, mask_cf_on_empty_hist=False,
+    )
+    explicit_default.load_state_dict(legacy_model.state_dict(), strict=True)
+    with torch.no_grad():
+        for m in (legacy_model, explicit_default):
+            m.tabular.output.weight.fill_(0.1)
+            m.collab_head[-1].weight.fill_(0.1)
+            m.cross_layers[0].bias_cos.fill_(0.5)
+
+    batch = _make_solo_batch(b=2, c=5, h=6, seed=17)
+    batch["h_pad"][0] = True
+    for i, name in enumerate(MONO_TABULAR_COLUMNS):
+        if name.startswith("cf_") and not name.endswith(("_dm", "_rk")):
+            batch["tabular"][0, :, i] = 0.0
+
+    legacy_model.eval()
+    explicit_default.eval()
+    with torch.no_grad():
+        assert torch.equal(legacy_model(batch), explicit_default(batch))
+
+    # nn_config accepts the new flags for solo_transformer, validates hstu_min_denom >= 1.0,
+    # and rejects them for other architectures.
+    cfg_ok = nn_config(Config({
+        "nn": {
+            "arch": "solo_transformer",
+            "hstu_min_denom": 16.0,
+            "nonzero_cf_coverage": True,
+            "mask_cf_on_empty_hist": True,
+        }
+    }))
+    assert cfg_ok["hstu_min_denom"] == 16.0
+    assert cfg_ok["nonzero_cf_coverage"] is True
+    assert cfg_ok["mask_cf_on_empty_hist"] is True
+
+    for bad_denom in (0.99, 0.0, -2.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="hstu_min_denom"):
+            nn_config(Config({"nn": {"arch": "solo_transformer", "hstu_min_denom": bad_denom}}))
+
+    for arch in ("mono_neuromorphic", "feed_graph", "decoupled", "decoder"):
+        for key, val in (("hstu_min_denom", 16.0), ("nonzero_cf_coverage", True), ("mask_cf_on_empty_hist", True)):
+            with pytest.raises(ValueError, match=key):
+                nn_config(Config({"nn": {"arch": arch, key: val}}))
+
+    # predict_nn loads a legacy model.json (missing the 3 new fields) and runs cleanly.
+    monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "competition"))
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "work"))
+    load_embeddings.cache_clear()
+    write_split(tmp_path / "competition", "val", 4, 51)
+    model_dir = tmp_path / "legacy_model"
+    model_dir.mkdir()
+    no_tab_params = {k: v for k, v in legacy_params.items() if k != "tabular_columns"}
+    no_tab_params["tabular_columns"] = None
+    no_tab_params["use_numeric_ple"] = False
+    no_tab_model = build_model(no_tab_params)
+    torch.save(no_tab_model.state_dict(), model_dir / "model.pt")
+    (model_dir / "model.json").write_text(json.dumps({
+        "type": "nn_ranker",
+        "params": no_tab_params,
+        "data": {"feature_version": "v1"},
+        "tabular_columns": None,
+        "attention_budget": 100000,
+        "eval_batch_feeds": 4,
+    }))
+    preds = predict_nn(model_dir, "val", device="cpu")
+    assert preds.height > 0 and np.isfinite(preds["score"].to_numpy()).all()
+    load_embeddings.cache_clear()
+
+
+def test_solo_hstu_min_denom_clamps_empty_history_cross_layer():
+    with pytest.raises(ValueError, match="hstu_min_denom"):
+        EventConditionedCrossLayer(width=16, heads=4, hybrid_hstu=True, hstu_min_denom=0.5)
+    with pytest.raises(ValueError, match="hstu_min_denom"):
+        SoloTransformerRanker(width=16, heads=4, hybrid_hstu=True, hstu_min_denom=0.5)
+
+    torch.manual_seed(7)
+    layer_1 = EventConditionedCrossLayer(width=16, heads=4, dropout=0.0, hybrid_hstu=True, hstu_min_denom=1.0).eval()
+    layer_16 = EventConditionedCrossLayer(width=16, heads=4, dropout=0.0, hybrid_hstu=True, hstu_min_denom=16.0).eval()
+    layer_16.load_state_dict(layer_1.state_dict())
+    with torch.no_grad():
+        layer_1.bias_cos.fill_(3.0)
+        layer_16.bias_cos.fill_(3.0)
+
+    b, q_len, k_len, width = 2, 5, 1 + 4 + 6, 16
+    x = torch.randn(b, q_len, width) * 0.05
+    kv = torch.randn(b, k_len, width)
+    cos = torch.ones(b, q_len, k_len)
+    same = torch.zeros(b, q_len, k_len)
+    # h_count == 0: intents and H are masked; only node U (index 0) is unmasked (valid_cnt = 1).
+    mask = torch.ones(b, 1, q_len, k_len, dtype=torch.bool)
+    mask[:, :, :, 0] = False
+
+    with torch.no_grad():
+        out_1 = layer_1(x, kv, cos, same, mask, h_offset=5, h_recency_bucket=None, h_type=None, h_source=None)
+        out_16 = layer_16(x, kv, cos, same, mask, h_offset=5, h_recency_bucket=None, h_type=None, h_source=None)
+    assert torch.isfinite(out_16).all()
+    assert out_16.norm().item() < out_1.norm().item()
+
+    # When valid keys >= hstu_min_denom, outputs are identical.
+    wide_mask = torch.zeros(b, 1, q_len, 20, dtype=torch.bool)
+    with torch.no_grad():
+        torch.manual_seed(99)
+        kv_w = torch.randn(b, 20, width)
+        cos_w = torch.ones(b, q_len, 20)
+        same_w = torch.zeros(b, q_len, 20)
+        wide_1 = layer_1(x, kv_w, cos_w, same_w, wide_mask, h_offset=5, h_recency_bucket=None, h_type=None, h_source=None)
+        wide_16 = layer_16(x, kv_w, cos_w, same_w, wide_mask, h_offset=5, h_recency_bucket=None, h_type=None, h_source=None)
+    assert torch.equal(wide_1, wide_16)
+
+    # Full SoloTransformerRanker with h_count == 0 and hybrid_hstu=True.
+    torch.manual_seed(13)
+    m_1 = SoloTransformerRanker(
+        width=16, heads=4, dropout=0.0, enc_layers=1, cross_layers=1, set_layers=1,
+        num_intents=4, pair_metrics=2, pair_proj_dim=8, pair_gates=2,
+        hybrid_hstu=True, hstu_min_denom=1.0,
+    )
+    m_16 = SoloTransformerRanker(
+        width=16, heads=4, dropout=0.0, enc_layers=1, cross_layers=1, set_layers=1,
+        num_intents=4, pair_metrics=2, pair_proj_dim=8, pair_gates=2,
+        hybrid_hstu=True, hstu_min_denom=16.0,
+    )
+    m_16.load_state_dict(m_1.state_dict())
+    with torch.no_grad():
+        for m in (m_1, m_16):
+            m.cross_layers[0].bias_cos.fill_(3.0)
+
+    batch = make_batch(b=2, c=5, h=4, seed=23)
+    batch["h_pad"].fill_(True)
+
+    cross_outs = []
+    h1 = m_1.cross_layers[0].register_forward_hook(lambda _m, _in, out: cross_outs.append(out.detach().clone()))
+    h16 = m_16.cross_layers[0].register_forward_hook(lambda _m, _in, out: cross_outs.append(out.detach().clone()))
+    try:
+        m_1.eval()
+        m_16.eval()
+        with torch.no_grad():
+            s_1 = m_1(batch)
+            s_16 = m_16(batch)
+        assert torch.isfinite(s_16).all() and torch.isfinite(cross_outs[1]).all()
+        assert cross_outs[1].norm().item() < cross_outs[0].norm().item()
+    finally:
+        h1.remove()
+        h16.remove()
+
+    # Train forward + backward with h_len == 0 remains finite.
+    zero_h_batch = make_batch(b=2, c=5, h=0, seed=29)
+    m_16.train()
+    logits, s_content = m_16(zero_h_batch, return_aux=True)
+    assert torch.isfinite(logits).all() and torch.isfinite(s_content).all()
+    (logits.sum() + 0.2 * s_content.sum()).backward()
+    assert all(torch.isfinite(p.grad).all() for p in m_16.parameters() if p.grad is not None)
+
+
+def test_solo_mask_cf_on_empty_hist():
+    cols = MONO_TABULAR_COLUMNS
+    cf_idx = [i for i, c in enumerate(cols) if c.startswith("cf_")]
+    it_idx = [i for i, c in enumerate(cols) if c.startswith("it_")]
+    t = len(cols)
+
+    # 1) Direct AgingAwareTabularEncoder check in eval() and train().
+    enc = AgingAwareTabularEncoder(
+        cols, width=16, cf_dropout=0.0, it_dropout=0.0, gd1_dropout=0.0,
+        mask_cf_on_empty_hist=True,
+    )
+    values = torch.rand(2, 6, t) * 10.0 + 1.0
+    c_pad = torch.zeros(2, 6, dtype=torch.bool)
+    h_empty = torch.tensor([True, False])
+
+    for mode in (False, True):
+        enc.train(mode)
+        encoded, cov = enc.prepare_inputs(values, c_pad, h_empty=h_empty)
+        clean, missing = encoded[:, :, :t], encoded[:, :, t:]
+        # Empty history feed: all cf_* (including _dm/_rk) masked; cov[..., 1] == 0.0; it_* untouched.
+        assert (missing[0, :, cf_idx] == 1.0).all()
+        assert (clean[0, :, cf_idx] == 0.0).all()
+        assert (cov[0, :, 1] == 0.0).all()
+        assert (missing[0, :, it_idx] == 0.0).all()
+        assert (cov[0, :, 0] == 1.0).all()
+        torch.testing.assert_close(clean[0, :, it_idx], torch.log1p(values[0, :, it_idx]))
+        # Non-empty history feed: cf_* kept intact; cov[..., 1] == 1.0.
+        assert (missing[1, :, cf_idx] == 0.0).all()
+        assert (cov[1, :, 1] == 1.0).all()
+
+    # 2) Full SoloTransformerRanker in train() with empty_hist_prob=1.0 and in eval() with genuinely empty history.
+    model = SoloTransformerRanker(
+        width=16, heads=2, dropout=0.0, enc_layers=1, cross_layers=1, set_layers=1,
+        num_intents=4, pair_metrics=2, pair_proj_dim=8, pair_gates=2,
+        tabular_columns=cols, cf_dropout=0.0, it_dropout=0.0, gd1_dropout=0.0,
+        empty_hist_prob=1.0, hist_event_dropout=0.0, mask_cf_on_empty_hist=True,
+    )
+    batch = _make_solo_batch(b=2, c=5, h=6, seed=31)
+    batch["tabular"] = torch.rand_like(batch["tabular"]) * 10.0 + 1.0
+
+    captured_enc, captured_cov = [], []
+    h_in = model.tabular.input[0].register_forward_pre_hook(lambda _m, inp: captured_enc.append(inp[0].detach().clone()))
+    h_tab = model.tabular.register_forward_hook(lambda _m, _in, out: captured_cov.append(out[1].detach().clone()))
+    try:
+        model.train()
+        logits, s_content = model(batch, return_aux=True)
+        assert torch.isfinite(logits).all() and torch.isfinite(s_content).all()
+        enc_train, cov_train = captured_enc[-1], captured_cov[-1]
+        assert (enc_train[:, :, [t + i for i in cf_idx]] == 1.0).all()
+        assert (enc_train[:, :, cf_idx] == 0.0).all()
+        assert (cov_train[:, :, 1] == 0.0).all()
+        assert (enc_train[:, :, [t + i for i in it_idx]] == 0.0).all()
+        assert (cov_train[:, :, 0] == 1.0).all()
+
+        # In eval(): feed 0 has empty history, feed 1 keeps history.
+        eval_batch = {k: v.clone() for k, v in batch.items()}
+        eval_batch["h_pad"][0] = True
+        model.eval()
+        with torch.no_grad():
+            out_eval = model(eval_batch)
+        assert torch.isfinite(out_eval).all()
+        enc_eval, cov_eval = captured_enc[-1], captured_cov[-1]
+        assert (enc_eval[0, :, [t + i for i in cf_idx]] == 1.0).all()
+        assert (enc_eval[0, :, cf_idx] == 0.0).all()
+        assert (cov_eval[0, :, 1] == 0.0).all()
+        assert (enc_eval[0, :, [t + i for i in it_idx]] == 0.0).all()
+        assert (cov_eval[0, :, 0] == 1.0).all()
+        assert (enc_eval[1, :, [t + i for i in cf_idx]] == 0.0).all()
+        assert (cov_eval[1, :, 1] == 1.0).all()
+    finally:
+        h_in.remove()
+        h_tab.remove()
+
+
+def test_solo_nonzero_cf_coverage():
+    cols = MONO_TABULAR_COLUMNS
+    cf_idx = [i for i, c in enumerate(cols) if c.startswith("cf_")]
+    t = len(cols)
+    enc = AgingAwareTabularEncoder(
+        cols, width=16, cf_dropout=0.0, it_dropout=0.0, gd1_dropout=0.0,
+        nonzero_cf_coverage=True,
+    ).eval()
+
+    values = torch.rand(2, 5, t) * 5.0 + 1.0
+    c_pad = torch.zeros(2, 5, dtype=torch.bool)
+    # All raw cf_* == 0.0 (finite), while derived cf_*_rk == 0.5 > 0.0.
+    for i in cf_idx:
+        if cols[i].endswith("_dm"):
+            values[:, :, i] = 0.0
+        elif cols[i].endswith("_rk"):
+            values[:, :, i] = 0.5
+        else:
+            values[:, :, i] = 0.0
+
+    _, cov_all_zero = enc(values, c_pad)
+    assert (cov_all_zero[..., 1] == 0.0).all()
+    assert (cov_all_zero[..., 0] == 1.0).all()
+    assert (cov_all_zero[..., 2] == 0.0).all()
+
+    # With nonzero_cf_coverage=False on the same finite-zero batch, cov[..., 1] is 1.0.
+    enc_legacy = AgingAwareTabularEncoder(
+        cols, width=16, cf_dropout=0.0, it_dropout=0.0, gd1_dropout=0.0,
+        nonzero_cf_coverage=False,
+    ).eval()
+    _, cov_legacy = enc_legacy(values, c_pad)
+    assert (cov_legacy[..., 1] == 1.0).all()
+
+    # Set cf_sum > 0.0 on specific rows and cf_own > 0.0 on another row; leave others 0.0 or NaN.
+    cf_sum_i = cols.index("cf_sum")
+    cf_own_i = cols.index("cf_own")
+    values[0, 1, cf_sum_i] = 0.25
+    values[1, 3, cf_sum_i] = 1.5
+    values[1, 0, cf_own_i] = 1.0
+    values[0, 4, cf_sum_i] = float("nan")
+
+    _, cov_mixed = enc(values, c_pad)
+    expected_has_cf = torch.tensor([
+        [0.0, 1.0, 0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 1.0, 0.0],
+    ])
+    torch.testing.assert_close(cov_mixed[..., 1], expected_has_cf, atol=0.0, rtol=0.0)
+
+    # Also verify through SoloTransformerRanker.
+    model = SoloTransformerRanker(
+        width=16, heads=2, dropout=0.0, enc_layers=1, cross_layers=1, set_layers=1,
+        num_intents=4, pair_metrics=2, pair_proj_dim=8, pair_gates=2,
+        tabular_columns=cols, cf_dropout=0.0, it_dropout=0.0, gd1_dropout=0.0,
+        nonzero_cf_coverage=True,
+    ).eval()
+    batch = _make_solo_batch(b=2, c=5, h=6, seed=37)
+    batch["tabular"] = values
+    captured_cov = []
+    handle = model.tabular.register_forward_hook(lambda _m, _in, out: captured_cov.append(out[1].detach().clone()))
+    try:
+        with torch.no_grad():
+            scores = model(batch)
+        assert torch.isfinite(scores).all()
+        torch.testing.assert_close(captured_cov[0][..., 1], expected_has_cf, atol=0.0, rtol=0.0)
+    finally:
+        handle.remove()
+
+
+def test_solo_modality_dropout_masks_floats_as_nan_for_numeric(monkeypatch):
+    torch.manual_seed(41)
+    model = SoloTransformerRanker(
+        width=16, heads=4, dropout=0.0, enc_layers=1, cross_layers=1, set_layers=1,
+        num_intents=4, pair_metrics=2, pair_proj_dim=8, pair_gates=2,
+        hybrid_hstu=True, use_numeric_ple=True, tabular_columns=MONO_TABULAR_COLUMNS,
+        empty_hist_prob=0.0, hist_event_dropout=0.0,
+    ).train()
+    # Non-zero numeric output weights so PLE features affect logits directly.
+    with torch.no_grad():
+        model.numeric.output.weight.normal_(std=0.2)
+        model.numeric.output.bias.normal_(std=0.1)
+
+    batch = _make_solo_batch(b=2, c=6, h=5, seed=43)
+    batch["h_pad"][1] = True  # feed 0 has h_count > 0 (dropped); feed 1 has h_count == 0 (kept)
+
+    captured_linear_floats = []
+    captured_aug_floats = []
+    captured_numeric = []
+    orig_compute = solo_transformer.compute_feed_numeric_features
+
+    def spy_compute(aug_batch, *args, **kwargs):
+        captured_aug_floats.append(aug_batch["floats"].detach().clone())
+        numeric, skip = orig_compute(aug_batch, *args, **kwargs)
+        captured_numeric.append(numeric.detach().clone())
+        return numeric, skip
+
+    monkeypatch.setattr(solo_transformer, "compute_feed_numeric_features", spy_compute)
+    h_floats = model.floats.register_forward_pre_hook(
+        lambda _m, inp: captured_linear_floats.append(inp[0].detach().clone())
+    )
+    try:
+        logits, s_content = model(batch, return_aux=True, modality_dropout=1.0)
+    finally:
+        h_floats.remove()
+
+    assert torch.isfinite(logits).all() and torch.isfinite(s_content).all()
+    (logits.sum() + 0.2 * s_content.sum()).backward()
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+
+    # Feed 0 (h_count > 0): linear floats are 0.0, aug_batch["floats"] are NaN, and numeric floats/dm/rk/gapcat are 0.0.
+    assert (captured_linear_floats[0][0] == 0.0).all()
+    assert torch.isnan(captured_aug_floats[0][0]).all()
+    float_derived_cols = [*range(5), *range(15, 20), *range(28, 33), *range(41, 46)]
+    assert (captured_numeric[0][0, :, float_derived_cols] == 0.0).all()
+
+    # Feed 1 (h_count == 0): floats remain finite and untouched.
+    torch.testing.assert_close(captured_linear_floats[0][1], batch["floats"][1])
+    torch.testing.assert_close(captured_aug_floats[0][1], batch["floats"][1])
+
+    # Equivalence with explicit NaN floats + zero user when all feeds have h_count > 0 (even with active numeric PLE).
+    all_hist_batch = _make_solo_batch(b=2, c=6, h=5, seed=47)
+    nan_zero_batch = {
+        **all_hist_batch,
+        "user": torch.zeros_like(all_hist_batch["user"]),
+        "floats": torch.full_like(all_hist_batch["floats"], float("nan")),
+    }
+    with torch.no_grad():
+        dropped = model(all_hist_batch, modality_dropout=1.0)
+        expected = model(nan_zero_batch, modality_dropout=0.0)
+    torch.testing.assert_close(dropped, expected, rtol=1e-5, atol=1e-5)

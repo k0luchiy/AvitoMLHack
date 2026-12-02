@@ -180,3 +180,10 @@ def test_feed_dm_rk_matches_pairwise_reference():
     got_dm, got_rk = _feed_dm_rk(values, valid)
     torch.testing.assert_close(got_dm, expected_dm, atol=1e-6, rtol=1e-6, equal_nan=True)
     torch.testing.assert_close(got_rk, expected_rk, atol=1e-6, rtol=1e-6, equal_nan=True)
+
+
+def test_aging_aware_tabular_encoder_exported_from_components_and_solo():
+    from avito_rank.nn import solo_transformer
+
+    assert components._feed_dm_rk is solo_transformer._feed_dm_rk
+    assert components.AgingAwareTabularEncoder is solo_transformer.AgingAwareTabularEncoder

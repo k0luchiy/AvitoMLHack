@@ -20,9 +20,11 @@ from .components import (
     N_CATEGORIES,
     N_NUMERIC_FEATURES,
     N_SKIP_SCALARS,
+    AgingAwareTabularEncoder,
     PiecewiseLinearEncoder,
     RMSNorm,
     SwiGLU,
+    _feed_dm_rk,  # noqa: F401
     compute_feed_numeric_features,
     init_token_scales,
     normalize_feed_vectors,
@@ -41,22 +43,6 @@ def _recency_bucket(positions: torch.Tensor) -> torch.Tensor:
     for idx, threshold in enumerate((1, 4, 8, 16, 32, 64, 128), start=1):
         bucket = torch.where(p >= threshold, idx, bucket)
     return bucket
-
-
-def _feed_dm_rk(values: torch.Tensor, valid: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute within-feed mean-deviation (_dm) and normalized rank (_rk) in O(B * N log N)."""
-    v = values.float()
-    count = valid.sum(dim=1, keepdim=True).clamp_min(1).float()
-    mean = torch.where(valid, v, 0.0).sum(dim=1, keepdim=True) / count
-    dm = torch.where(valid, v - mean, float("nan"))
-
-    v_masked = v.masked_fill(~valid, float("inf")).contiguous()
-    sorted_v, _ = v_masked.sort(dim=-1)
-    left_idx = torch.searchsorted(sorted_v, v_masked, right=False)
-    right_idx = torch.searchsorted(sorted_v, v_masked, right=True)
-    rank = (0.5 * (left_idx + right_idx) + 0.5) / count
-    rk = torch.where(valid, rank, float("nan"))
-    return dm, rk
 
 
 class UserCandFusion(nn.Module):
@@ -153,15 +139,26 @@ class DynamicIntentRouter(nn.Module):
 class EventConditionedCrossLayer(nn.Module):
     """Cross-attention C -> [U | K_intents | H] with event_type, event_source & recency_bucket bias."""
 
-    def __init__(self, width: int, heads: int, dropout: float = 0.1, hybrid_hstu: bool = False):
+    def __init__(
+        self,
+        width: int,
+        heads: int,
+        dropout: float = 0.1,
+        hybrid_hstu: bool = False,
+        hstu_min_denom: float = 1.0,
+    ):
         super().__init__()
         if width % heads:
             raise ValueError("width must be divisible by heads")
+        hstu_min_denom = float(hstu_min_denom)
+        if not math.isfinite(hstu_min_denom) or hstu_min_denom < 1.0:
+            raise ValueError(f"hstu_min_denom must be finite and >= 1.0, got {hstu_min_denom}")
         self.width = width
         self.heads = heads
         self.head_dim = width // heads
         self.hybrid_hstu = hybrid_hstu and (heads >= 2)
         self.n_soft = heads // 2 if self.hybrid_hstu else heads
+        self.hstu_min_denom = hstu_min_denom
 
         self.norm1 = RMSNorm(width)
         self.kv_norm = RMSNorm(width)
@@ -234,7 +231,7 @@ class EventConditionedCrossLayer(nn.Module):
             scores_h = (q[:, ns:] @ k[:, ns:].transpose(-1, -2)) / math.sqrt(self.head_dim) + bias[:, ns:]
             safe_scores = scores_h.masked_fill(mask, 0.0)
             w_h = F.silu(safe_scores).masked_fill(mask, 0.0)
-            valid_cnt = (~mask).sum(dim=-1, keepdim=True).clamp_min(1).to(w_h.dtype)
+            valid_cnt = (~mask).sum(dim=-1, keepdim=True).to(w_h.dtype).clamp_min(self.hstu_min_denom)
             w_h = self.drop(w_h / valid_cnt)
             msg_h = w_h @ v[:, ns:]
             msg = torch.cat([msg_s, msg_h], dim=1)
@@ -322,83 +319,6 @@ class DualScaleSetLayer(nn.Module):
         return x
 
 
-class AgingAwareTabularEncoder(nn.Module):
-    """Independent cf/it/gd1 dropout during training with exact on-the-fly _dm/_rk recomputation."""
-
-    def __init__(
-        self,
-        tabular_columns: tuple[str, ...],
-        width: int,
-        cf_dropout: float = 0.35,
-        it_dropout: float = 0.20,
-        gd1_dropout: float = 0.25,
-    ):
-        super().__init__()
-        self.columns = tuple(tabular_columns)
-        self.cf_dropout = float(cf_dropout)
-        self.it_dropout = float(it_dropout)
-        self.gd1_dropout = float(gd1_dropout)
-
-        name_to_idx = {name: i for i, name in enumerate(self.columns)}
-        self.it_idx = [i for i, c in enumerate(self.columns) if c.startswith("it_")]
-        self.cf_idx = [i for i, c in enumerate(self.columns) if c.startswith("cf_")]
-        self.gd1_idx = [i for i, c in enumerate(self.columns) if c.startswith("gd1_")]
-
-        # Group derived (_dm, _rk) columns by their base column to compute each O(N^2) rank once.
-        derived_by_src: dict[int, list[tuple[int, str]]] = {}
-        for i, col in enumerate(self.columns):
-            if col.endswith("_dm") and col[:-3] in name_to_idx:
-                derived_by_src.setdefault(name_to_idx[col[:-3]], []).append((i, "dm"))
-            elif col.endswith("_rk") and col[:-3] in name_to_idx:
-                derived_by_src.setdefault(name_to_idx[col[:-3]], []).append((i, "rk"))
-        self.derived_by_src = list(derived_by_src.items())
-
-        t = len(self.columns)
-        self.input = nn.Sequential(nn.Linear(2 * t, width), nn.LayerNorm(width), nn.GELU())
-        self.output = nn.Linear(width, width)
-        nn.init.zeros_(self.output.weight)
-        nn.init.zeros_(self.output.bias)
-
-    def prepare_inputs(self, values: torch.Tensor, c_pad: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Apply block-wise aging dropout in train(), recompute _dm/_rk, and return (encoded, cov)."""
-        with torch.autocast(device_type=values.device.type, enabled=False):
-            v = values.float().clone()
-            if self.training:
-                b, n, _ = v.shape
-                for idxs, prob in (
-                    (self.cf_idx, self.cf_dropout),
-                    (self.it_idx, self.it_dropout),
-                    (self.gd1_idx, self.gd1_dropout),
-                ):
-                    if idxs and prob > 0.0:
-                        drop = torch.rand((b, n), device=v.device) < prob
-                        v[:, :, idxs] = v[:, :, idxs].masked_fill(drop[..., None], float("nan"))
-
-                valid_c = ~c_pad
-                for src, targets in self.derived_by_src:
-                    base = v[:, :, src]
-                    dm, rk = _feed_dm_rk(base, valid_c & torch.isfinite(base))
-                    for dst, kind in targets:
-                        v[:, :, dst] = dm if kind == "dm" else rk
-
-            missing = ~torch.isfinite(v)
-            clean = torch.where(missing, torch.zeros_like(v), v)
-            clean = clean.sign() * torch.log1p(clean.abs())
-
-            def _has(idxs: list[int]) -> torch.Tensor:
-                if not idxs:
-                    return torch.zeros(v.shape[:2], device=v.device, dtype=torch.float32)
-                return (~missing[:, :, idxs]).any(dim=-1).float()
-
-            cov = torch.stack([_has(self.it_idx), _has(self.cf_idx), _has(self.gd1_idx)], dim=-1)
-            encoded = torch.cat([clean, missing.float()], dim=-1)
-        return encoded, cov
-
-    def forward(self, values: torch.Tensor, c_pad: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        encoded, cov = self.prepare_inputs(values, c_pad)
-        return self.output(self.input(encoded.to(self.input[0].weight.dtype))), cov
-
-
 class SoloTransformerRanker(nn.Module):
     def __init__(
         self,
@@ -413,6 +333,7 @@ class SoloTransformerRanker(nn.Module):
         pair_proj_dim: int = 48,
         pair_gates: int = 4,
         hybrid_hstu: bool = False,
+        hstu_min_denom: float = 1.0,
         candidate_attention: bool = True,
         use_numeric_ple: bool = True,
         numeric_bins=None,
@@ -422,14 +343,22 @@ class SoloTransformerRanker(nn.Module):
         gd1_dropout: float = 0.25,
         empty_hist_prob: float = 0.04,
         hist_event_dropout: float = 0.10,
+        nonzero_cf_coverage: bool = False,
+        mask_cf_on_empty_hist: bool = False,
     ):
         super().__init__()
         if min(enc_layers, cross_layers, set_layers, num_intents) < 0:
             raise ValueError("enc_layers, cross_layers, set_layers and num_intents must be nonnegative")
+        hstu_min_denom = float(hstu_min_denom)
+        if not math.isfinite(hstu_min_denom) or hstu_min_denom < 1.0:
+            raise ValueError(f"hstu_min_denom must be finite and >= 1.0, got {hstu_min_denom}")
         self.width = width
+        self.hstu_min_denom = hstu_min_denom
         self.candidate_attention = candidate_attention
         self.empty_hist_prob = float(empty_hist_prob)
         self.hist_event_dropout = float(hist_event_dropout)
+        self.nonzero_cf_coverage = bool(nonzero_cf_coverage)
+        self.mask_cf_on_empty_hist = bool(mask_cf_on_empty_hist)
         self.use_numeric_ple = use_numeric_ple
 
         self.item = nn.Linear(128, width, bias=False)
@@ -456,7 +385,9 @@ class SoloTransformerRanker(nn.Module):
         self.intent_router = DynamicIntentRouter(width, heads, num_intents, dropout) if num_intents > 0 else None
         self.pair_pool = SoftPairPooling(width, pair_metrics, pair_proj_dim, pair_gates)
         self.cross_layers = nn.ModuleList(
-            EventConditionedCrossLayer(width, heads, dropout, hybrid_hstu=hybrid_hstu)
+            EventConditionedCrossLayer(
+                width, heads, dropout, hybrid_hstu=hybrid_hstu, hstu_min_denom=hstu_min_denom
+            )
             for _ in range(cross_layers)
         )
         self.set_layers = nn.ModuleList(
@@ -470,7 +401,15 @@ class SoloTransformerRanker(nn.Module):
         # Stream 2: Disentangled collaborative delta stream + coverage-aware gate
         cols = tuple(tabular_columns or ())
         if cols:
-            self.tabular = AgingAwareTabularEncoder(cols, width, cf_dropout, it_dropout, gd1_dropout)
+            self.tabular = AgingAwareTabularEncoder(
+                cols,
+                width,
+                cf_dropout=cf_dropout,
+                it_dropout=it_dropout,
+                gd1_dropout=gd1_dropout,
+                nonzero_cf_coverage=self.nonzero_cf_coverage,
+                mask_cf_on_empty_hist=self.mask_cf_on_empty_hist,
+            )
             self.collab_set = DualScaleSetLayer(width, max(2, heads // 2), dropout, hybrid_hstu=False)
             self.collab_norm = RMSNorm(width)
             self.collab_head = nn.Sequential(nn.Linear(width, width // 2), nn.GELU(), nn.Linear(width // 2, 1))
@@ -523,16 +462,16 @@ class SoloTransformerRanker(nn.Module):
         h_count = h_valid.sum(1).clamp(max=MAX_HISTORY)
 
         aug_batch = batch if h_pad is batch["h_pad"] else {**batch, "h_pad": h_pad}
-        floats = torch.nan_to_num(batch["floats"].float(), nan=0.0, posinf=0.0, neginf=0.0)
+        floats_linear = torch.nan_to_num(batch["floats"].float(), nan=0.0, posinf=0.0, neginf=0.0)
 
         # H-063 modality dropout strictly before normalize_feed_vectors and only when h_count > 0.
         if self.training and modality_dropout > 0.0:
             drop_mod = (torch.rand(b, device=device) < modality_dropout) & (h_count > 0)
             if drop_mod.any():
-                floats = floats.masked_fill(drop_mod[:, None, None], 0.0)
+                floats_linear = floats_linear.masked_fill(drop_mod[:, None, None], 0.0)
                 aug_batch = {
                     **aug_batch,
-                    "floats": floats,
+                    "floats": batch["floats"].float().masked_fill(drop_mod[:, None, None], float("nan")),
                     "user": batch["user"].masked_fill(drop_mod[:, None], 0),
                 }
 
@@ -590,7 +529,7 @@ class SoloTransformerRanker(nn.Module):
             self.item(c_emb)
             + cat_emb_c
             + self.missing(batch["c_missing"].long().clamp(0, 1))
-            + self.floats(floats)
+            + self.floats(floats_linear)
             + feed_emb_c
             + self.type_emb.weight[2]
         )
@@ -653,7 +592,7 @@ class SoloTransformerRanker(nn.Module):
         if self.tabular is None:
             return (s_content, s_content) if return_aux else s_content
 
-        tab_emb, cov = self.tabular(batch["tabular"].float(), c_pad)
+        tab_emb, cov = self.tabular(batch["tabular"].float(), c_pad, h_empty=(h_count == 0))
         # Detached content/context anchors prevent collab stream from pulling backbone weights
         collab_tokens = tab_emb + 0.1 * c_out.detach() + cat_emb_c.detach() + feed_emb_c.detach()
         collab_tokens = self.collab_set(collab_tokens, cos_cc, same_cc, local_mask, global_mask, c_pad)
