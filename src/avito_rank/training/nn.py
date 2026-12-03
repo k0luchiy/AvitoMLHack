@@ -315,7 +315,8 @@ class TrainFeeds(IterableDataset):
     def __init__(self, paths: list[Path], batch_feeds: int, neg_per_feed: int, seed: int, *,
                  train_cap_t1=None, data_cfg=None, tabular_columns=None, attention_budget=None,
                  full_batches_only=True, buffer_feeds: int | None = None,
-                 include_train_pos: bool = False):
+                 include_train_pos: bool = False, train_user_filter=None):
+        self.train_user_filter = train_user_filter
         self.paths, self.batch_feeds, self.neg_per_feed, self.seed = paths, batch_feeds, neg_per_feed, seed
         self.train_cap_t1, self.data_cfg, self.tabular_columns = train_cap_t1, data_cfg, tabular_columns
         self.attention_budget, self.full_batches_only = attention_budget, full_batches_only
@@ -334,7 +335,8 @@ class TrainFeeds(IterableDataset):
             for path in rng.permutation(mine):
                 block = read_feeds([Path(path)], "train", train_cap_t1=self.train_cap_t1,
                                    data_cfg=self.data_cfg, tabular_columns=self.tabular_columns,
-                                   include_train_pos=self.include_train_pos)
+                                   include_train_pos=self.include_train_pos,
+                                   train_user_filter=self.train_user_filter)
                 if not len(block):
                     continue
                 positives = np.add.reduceat(block.target.astype(np.int64), block.c_off[:-1])
@@ -455,14 +457,16 @@ def build_model(params: dict):
 
 
 def fit_numeric_bins(files, data_cfg, train_cap_t1, seed, *,
-                     value_fn=MonoTransformerRanker.numeric_values, unique_bins: bool = True):
+                     value_fn=MonoTransformerRanker.numeric_values, unique_bins: bool = True,
+                     train_user_filter=None):
     """Estimate boundaries from a reproducible sample of eligible train feeds."""
     rng = np.random.default_rng(seed)
     sampled = []
     shards = 0
     with torch.no_grad():
         for i in rng.permutation(len(files)):
-            block = read_feeds([files[i]], "train", train_cap_t1=train_cap_t1, data_cfg=data_cfg)
+            block = read_feeds([files[i]], "train", train_cap_t1=train_cap_t1, data_cfg=data_cfg,
+                               train_user_filter=train_user_filter)
             if not len(block):
                 continue
             feeds = rng.choice(len(block), min(128, len(block)), replace=False)
@@ -636,7 +640,24 @@ def optimizer_for(model, params, no_decay_mode: bool):
 
 
 def train_nn(cfg: Config) -> dict:
+    auxiliary = cfg.get("auxiliary")
+    task = auxiliary.get("task") if auxiliary is not None else None
+    if task == "history_revisit":
+        from .history_revisit import train_history_revisit
+        return train_history_revisit(cfg)
+    if auxiliary is not None and task not in ("masked_f123", "same_item_pairwise"):
+        raise ValueError(f"Unsupported nn auxiliary task {task!r}")
+
     params = nn_config(cfg)
+    if task is not None and (params["arch"] != "solo_transformer" or params["val_cv_folds"]
+                             or params["neg_per_feed"] or params.get("use_pos_tower")):
+        raise ValueError("Solo auxiliary tasks require full train feeds without val CV or a position tower")
+
+    restoration = None
+    if task == "masked_f123":
+        from .masked_f123 import MaskedF123, attach_head, masked_mse, restore_metrics
+        restoration = MaskedF123.from_config(auxiliary)
+    train_user_filter = restoration.training_users if restoration is not None else None
     if int(params.get("val_cv_folds", 0)):
         return train_nn_cv(cfg, params)
     arch = params["arch"]
@@ -666,6 +687,9 @@ def train_nn(cfg: Config) -> dict:
     resume_state = (
         torch.load(resume_path, map_location="cpu", weights_only=True) if resume_path is not None else None
     )
+    auxiliary_snapshot = _plain(auxiliary)
+    if resume_state is not None and resume_state.get("auxiliary") != auxiliary_snapshot:
+        raise ValueError("The checkpoint and current config use different auxiliary tasks or settings")
     start_step = int(resume_state["step"]) if resume_state is not None else 0
     files = impression_files("train")
     if params["train_files"]:
@@ -687,14 +711,23 @@ def train_nn(cfg: Config) -> dict:
     logger.info(f"val: {sum(map(len, val_blocks))} feeds, {len(val_frame)} candidates, "
                 f"{time.time() - started:.0f}s")
     runner = Runner(cfg, out, None, val_frame["target"].to_numpy(), val_frame["feed_id"].to_numpy(),
-                    [HOOKS.build(h) for h in cfg.hooks], keep_last=mono)
+                    [HOOKS.build(h) for h in cfg.hooks], keep_last=mono or restoration is not None)
 
     budget = params["attention_budget"] if full else None
     stream = TrainFeeds(files, params["batch_feeds"], params["neg_per_feed"], stream_seed, train_cap_t1=train_cap_t1,
                         data_cfg=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
                         full_batches_only=not full, buffer_feeds=params["buffer_feeds"],
-                        include_train_pos=bool(params.get("use_pos_tower")))
+                        include_train_pos=bool(params.get("use_pos_tower")),
+                        train_user_filter=train_user_filter)
     workers = min(params["workers"], len(files))
+    if task == "same_item_pairwise":
+        from .same_item import SameItemTrainFeeds, same_item_pairwise_loss
+        stream = SameItemTrainFeeds(
+            files, params["batch_feeds"], stream_seed, auxiliary=auxiliary,
+            train_cap_t1=train_cap_t1, data_cfg=data_cfg, tabular_columns=tabular_columns,
+            attention_budget=budget,
+        )
+        workers = 0
     loader = DataLoader(stream, batch_size=None, num_workers=workers, pin_memory=device.type == "cuda",
                         prefetch_factor=params["prefetch_factor"] if workers else None, persistent_workers=bool(workers),
                         # fork after polars started its thread pool deadlocks the workers
@@ -724,6 +757,7 @@ def train_nn(cfg: Config) -> dict:
                     pre_bins = candidate_bins
             model_params["numeric_bins"] = pre_bins or fit_numeric_bins(
                 files, data_cfg, train_cap_t1, seed, value_fn=feed_numeric_values, unique_bins=False,
+                train_user_filter=train_user_filter,
             )
     else:
         model_params = {k: params[k] for k in MODEL_KEYS}
@@ -736,6 +770,8 @@ def train_nn(cfg: Config) -> dict:
         if getattr(model, "numeric", None) is not None and "numeric.edges" in state:
             model_params["numeric_bins"] = model.numeric.edges.detach().cpu().tolist()
 
+    if restoration is not None:
+        attach_head(model)
     use_ema = bool(params.get("ema")) and full
     ema = AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(params["ema"])) if use_ema else None
     loss_fn = LOSSES.build({"type": params["loss"]})
@@ -796,7 +832,8 @@ def train_nn(cfg: Config) -> dict:
 
     def save(folder: Path):
         folder.mkdir(parents=True, exist_ok=True)
-        torch.save(best_state, folder / "model.pt")
+        weights = {k: v for k, v in best_state.items() if not k.startswith("f123_head.")}
+        torch.save(weights, folder / "model.pt")
         meta = {"type": "nn_ranker", "params": model_params, "best_step": runner.best["step"]}
         if full:
             meta.update(data=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
@@ -833,6 +870,7 @@ def train_nn(cfg: Config) -> dict:
             "best_state": best_state,
             "best_pred": torch.as_tensor(runner.best_pred) if runner.best_pred is not None else None,
             "model_params": _plain(model_params),
+            "auxiliary": auxiliary_snapshot,
         }
         checkpoints_dir.mkdir(parents=True, exist_ok=True)
         name = f"{'best_' if kind == 'best' else ''}step_{step:09d}.pt"
@@ -864,10 +902,19 @@ def train_nn(cfg: Config) -> dict:
                                   params["modality_dropout_end"], params["modality_dropout_decay_frac"])
             if (not full or solo or decoupled) else 0.0
         )
+        if restoration is not None:
+            mask_rng = torch.Generator(device=device).manual_seed(seed + step)
         for batch, count in zip(microbatches, counts):
             batch = to_device(batch, device)
+            if restoration is not None:
+                batch, recovery_target, recovery_valid = restoration.prepare(batch, generator=mask_rng)
             with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp):
-                if use_aux:
+                if restoration is not None:
+                    scores, s_content, candidate_features = model(
+                        batch, return_aux=True, return_candidate_features=True, modality_dropout=drop_prob,
+                    )
+                    recovered = model.f123_head(candidate_features)
+                elif use_aux:
                     scores, s_content = model(batch, return_aux=True, modality_dropout=drop_prob)
                 elif decoupled:
                     scores = model(batch, modality_dropout=drop_prob)
@@ -888,6 +935,12 @@ def train_nn(cfg: Config) -> dict:
                     probability_logits[keep].float(), batch["target"][keep].float()
                 )
                 loss = loss + params["prob_weight"] * bce
+            if restoration is not None and restoration.loss_weight:
+                loss = loss + restoration.loss_weight * masked_mse(recovered, recovery_target, recovery_valid)
+            if task == "same_item_pairwise":
+                loss = loss + float(auxiliary.loss_weight) * same_item_pairwise_loss(
+                    scores, batch, std_floor=float(auxiliary.score_std_floor),
+                )
             loss = loss * (count / total_count)
             loss.backward()
             step_loss += loss.detach()
@@ -941,8 +994,28 @@ def train_nn(cfg: Config) -> dict:
 
     # feeds/rows: what the model has seen (with repeats over passes); n_features: raw input fields
     train_info = {"feeds": feeds_seen, "rows": rows_seen, "shards": len(files), "parameters": n_params}
+    fit_seconds = time.time() - fit_started
+    if restoration is not None:
+        model.load_state_dict(best_state)
+        totals = np.zeros(2, dtype=np.float64)
+        valid_count = 0
+        for path in files:
+            holdout = read_feeds([path], "train", train_cap_t1=train_cap_t1, data_cfg=data_cfg,
+                                 train_user_filter=restoration.holdout_users)
+            if not len(holdout):
+                continue
+            metrics = restore_metrics(model, holdout, device, params["eval_batch_feeds"], budget, seed)
+            count = metrics["valid_count"]
+            if count:
+                totals += count * np.array([metrics["mse"], metrics["shuffled_mse"]])
+                valid_count += count
+        if valid_count:
+            mse, shuffled_mse = (totals / valid_count).tolist()
+            train_info["restoration"] = dict(valid_count=valid_count, mse=mse, shuffled_mse=shuffled_mse)
+        else:
+            logger.warning("No eligible held-out user pairs for f1–f3 restoration diagnostics")
     finish(cfg, out, runner, val_frame, train_info, N_INPUTS + len(tabular_columns or []),
-           time.time() - fit_started, save, None)
+           fit_seconds, save, None)
     logger.remove(sink)
     return runner.results
 

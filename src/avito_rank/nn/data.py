@@ -4,6 +4,7 @@ Embeddings use split-local memmaps and -1 maps to the zero row. Optional cached
 features are joined to raw candidates by key, preserving candidate order and
 enforcing train-only holdout windows for collaborative inputs.
 """
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -61,6 +62,7 @@ class FeedBlock:
     table: np.ndarray         # [U + 1, 128] int8, row 0 = zeros
     tabular: np.ndarray | None = None  # [C, T], ordered by configured feature names
     train_positions: np.ndarray | None = None  # [C] 0-based display position; train split only
+    train_user_id: np.ndarray | None = None  # [F] for train-only filtering and diagnostics
 
     def __len__(self) -> int:
         return len(self.feed_id)
@@ -310,6 +312,7 @@ def _build_block(feeds: pl.DataFrame, paths: list[Path], split: str, data_cfg: d
 
     return FeedBlock(
         feed_id=feeds["feed_id"].to_numpy(),
+        train_user_id=feeds["user_id"].to_numpy() if "user_id" in feeds.columns else None,
         user=np.asarray(feeds["user_embedding"].to_list(), dtype=np.int8).reshape(len(feeds), 128),
         c_off=_offsets(c_len),
         item_id=_flat(feeds, "item_id", c_len, np.int32),
@@ -357,6 +360,8 @@ def _concat_blocks(blocks: list[FeedBlock]) -> FeedBlock:
     tabular = [block.tabular for block in blocks]
     return FeedBlock(
         feed_id=np.concatenate([block.feed_id for block in blocks]),
+        train_user_id=(np.concatenate([b.train_user_id for b in blocks])
+                       if all(b.train_user_id is not None for b in blocks) else None),
         user=np.concatenate([block.user for block in blocks]),
         c_off=_offsets(np.concatenate([np.diff(block.c_off) for block in blocks])),
         item_id=np.concatenate([block.item_id for block in blocks]),
@@ -390,6 +395,7 @@ def select_feeds(block: FeedBlock, feeds: np.ndarray) -> FeedBlock:
     return FeedBlock(
         feed_id=block.feed_id[feeds],
         user=block.user[feeds],
+        train_user_id=None if block.train_user_id is None else block.train_user_id[feeds],
         c_off=_offsets(c_len),
         item_id=block.item_id[c_rows],
         floats=block.floats[c_rows],
@@ -409,10 +415,13 @@ def select_feeds(block: FeedBlock, feeds: np.ndarray) -> FeedBlock:
 
 def read_feeds(paths: list[Path], split: str, train_cap_t1: int | None = None,
                data_cfg: dict | None = None, tabular_columns: list[str] | None = None,
-               include_train_pos: bool = False) -> FeedBlock:
+               include_train_pos: bool = False,
+               train_user_filter: Callable[[np.ndarray], np.ndarray] | None = None) -> FeedBlock:
     """Feeds of `paths`. With `data.train_windows` (train only) every window uses its own
     item-statistics cutoff and extra feature versions; one shard may contribute rows to several.
-    `include_train_pos` records 0-based display positions (`pos`) for `train` only (never for val/test)."""
+    `include_train_pos` records 0-based display positions (`pos`) for `train` only (never for val/test).
+    `train_user_filter` selects users before constructing the train block and retains their IDs
+    for diagnostics. Neither field becomes a feature as a result of filtering."""
     data_cfg = data_cfg or {}
     train_pos = bool(include_train_pos) and split == "train"
     has_target = split != "test"
@@ -421,9 +430,15 @@ def read_feeds(paths: list[Path], split: str, train_cap_t1: int | None = None,
     columns = ["feed_id", "user_embedding", *CANDIDATE, *HISTORY] + (["target"] if has_target else [])
     if train_pos:
         columns.append("pos")
+    if train_user_filter is not None:
+        if split != "train":
+            raise ValueError("train_user_filter requires the train split")
+        columns.append("user_id")
     if split == "train" and (windows is not None or dates is not None):
         columns.append("timestamp")
     feeds = pl.concat([pl.read_parquet(p, columns=columns) for p in paths])
+    if train_user_filter is not None:
+        feeds = feeds.filter(pl.Series(train_user_filter(feeds["user_id"].to_numpy())))
     if windows is None:
         if dates is not None:
             feeds = feeds.filter(dates)
