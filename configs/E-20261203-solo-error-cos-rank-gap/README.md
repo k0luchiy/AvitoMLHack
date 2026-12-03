@@ -1,7 +1,7 @@
 ---
 id: E-20261203-solo-error-cos-rank-gap
 hypothesis: H-087     # from HYPOTHESES.md
-status: abandoned        # draft | running | done | failed | abandoned
+status: draft            # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-12-03
 baseline: E-20261203-solo-error-cos
@@ -40,4 +40,4 @@ _Заполняется автоматически `tools/train.py`._
 
 ## Выводы и решение
 
-Не запускался: гейт H-087 не пройден — `solo-error-cos` дал Δ ≈ 0 (aged и recall@30 отрицательны), поэтому абляция разности рангов с `E-20261203-lgb-error-teacher` не имеет смысла. Конфиг оставлен как заготовка на случай возврата к направлению.
+Не запускался: гейт H-087 не пройден, `solo-error-cos` дал Δ ≈ 0 (aged и recall@30 отрицательны), поэтому абляция разности рангов с `E-20261203-lgb-error-teacher` пока не запускалась. Конфиг оставлен как заготовка; направление не закрыто.

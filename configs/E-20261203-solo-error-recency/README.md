@@ -5,7 +5,7 @@ status: done            # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-12-03
 baseline: E-20261130-stage2-all-diverse
-decision: rejected       # accepted | rejected | inconclusive
+decision: inconclusive  # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
 val_ndcg: 0.39227        # written by tools/train.py
 delta: -0.00002          # written by tools/train.py (vs baseline)
@@ -72,5 +72,8 @@ _Обновлено автоматически: 2026-12-04T01:55:56, commit `unk
 `gate_passed: false`. Добавление позиции события в исторических косинусах не помогает:
 на длинных лентах recall@30 даже слегка падает, aged-дельта отрицательная.
 
-**Решение: rejected.** Плечо с давностью не лучше контрольного; в ансамбль не берём,
-`rank-gap` не запускали.
+**Решение: inconclusive.** Плечо с давностью не лучше контрольного (aged −0.00018,
+recall@30 −0.00155), но не отклоняем: сохраняем как diversity-кандидат и заготовку;
+в текущий ансамбль не включаем.
+
+Проверен в бленде: `stage2 + recency` 80/20 — 0.39228, 70/30 — 0.39226; прироста нет.

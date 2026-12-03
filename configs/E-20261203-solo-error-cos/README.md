@@ -5,7 +5,7 @@ status: done            # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-12-03
 baseline: E-20261130-stage2-all-diverse
-decision: rejected       # accepted | rejected | inconclusive
+decision: inconclusive  # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
 val_ndcg: 0.39223        # written by tools/train.py
 delta: -0.00006          # written by tools/train.py (vs baseline)
@@ -127,5 +127,10 @@ recall@30. Fold-модели сходятся к loss ~1e-5 уже к 18–20 э
 разделяют обучающие пары, но на val это не переносится: Stage2 уже исправляет большую
 часть ошибок замороженного Solo, а остаток — шум.
 
-**Решение: rejected.** В ансамбль не берём; ветку `rank-gap` не запускали, так как гейт
-не пройден.
+**Решение: inconclusive.** Гейт +0.002 не пройден, но поправка нейтральна (Δ ≈ 0,
+aged −0.0002), поэтому не отклоняем: сохраняем как diversity-кандидат и заготовку для
+бленда/повторной проверки. В текущий финальный ансамбль не включаем.
+
+Проверен как участник бленда: `stage2 + cos` 70/30 — **0.39231** (+0.00002),
+90/10 — 0.39229, 50/50 — 0.39226. Прироста нет, но и вреда нет — поэтому и оставляем
+кандидатом, а не отклоняем.

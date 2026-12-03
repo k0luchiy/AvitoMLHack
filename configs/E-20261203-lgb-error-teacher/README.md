@@ -5,7 +5,7 @@ status: done            # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-12-03
 baseline: E-20261113-lgb-hist-v1
-decision: rejected       # accepted | rejected | inconclusive
+decision: inconclusive  # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
 val_ndcg: 0.36603        # written by tools/train.py
 delta: null              # written by tools/train.py (vs baseline)
@@ -71,5 +71,6 @@ _Обновлено автоматически: 2026-12-04T01:48:47, commit `unk
 поправки (`solo-error-cos`, `solo-error-recency`) гейт не прошли, поэтому абляция
 разности рангов не запускалась и в финальную систему учитель не входит.
 
-**Решение: rejected** как самостоятельная модель; артефакт обучен и пригоден, если
-H-087 вернут к жизни.
+**Решение: inconclusive.** Учитель обучен и пригоден как источник `rank_gap`;
+самостоятельного качества выше базы не показывает, но отклонять артефакт смысла нет —
+оставляем для будущей абляции.
