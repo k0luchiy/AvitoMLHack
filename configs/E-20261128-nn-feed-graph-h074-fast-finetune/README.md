@@ -6,7 +6,7 @@ owner: k0luchiy
 created: 2026-11-28
 baseline: E-20261128-nn-feed-graph-v2-fast-ple
 decision: inconclusive           # accepted | rejected | inconclusive
-public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
+public_ndcg: 0.37758       # public LB
 val_ndcg: 0.38510        # written by tools/train.py
 delta: 0.00086           # written by tools/train.py (vs baseline)
 delta_ci95: [-0.00074, 0.00234] # written by tools/train.py
