@@ -1,15 +1,15 @@
 ---
 id: E-20261203-solo-error-recency
 hypothesis: H-087     # from HYPOTHESES.md
-status: draft            # draft | running | done | failed | abandoned
+status: done            # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-12-03
 baseline: E-20261130-stage2-all-diverse
-decision: null           # accepted | rejected | inconclusive
+decision: rejected       # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.39227        # written by tools/train.py
+delta: -0.00002          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00024, 0.00019] # written by tools/train.py
 ---
 
 # E-20261203-solo-error-recency
@@ -37,9 +37,40 @@ H-087. Положение похожих событий в истории пом
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-12-04T01:55:56, commit `unknown`, артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261203-solo-error-recency`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.39227** |
+| val NDCG@10 | 0.27243 |
+| val NDCG@30 | 0.33936 |
+| лучший шаг | 17 |
+| train: лент / строк | 157,295 / 1,270,173 |
+| признаков | 25 |
+| время обучения, с | 252 |
+| Δ к `E-20261130-stage2-all-diverse` (95% CI) | -0.00002 [-0.00024, +0.00019] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5954 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4343 (3286), recall@30 0.970, miss@30 135, 51-100: 0.3537 (3138), recall@30 0.736, miss@30 1290, 101-300: 0.2859 (5306), recall@30 0.427, miss@30 5997
+- history: 0: 0.3629 (194), recall@30 0.728, miss@30 70, 1-63: 0.4026 (1760), recall@30 0.759, miss@30 638, 64-255: 0.3952 (8293), recall@30 0.723, miss@30 4415, 256: 0.3835 (4176), recall@30 0.714, miss@30 2299
+- n_pos_bin: 1: 0.3883 (10742), recall@30 0.765, miss@30 2523, 2: 0.3857 (2217), recall@30 0.658, miss@30 1515, 3: 0.4038 (726), recall@30 0.562, miss@30 955, 4+: 0.4588 (738), recall@30 0.496, miss@30 2429
 <!-- results:end -->
 
 ## Выводы и решение
 
-Черновик. Для запуска нужны общий скоринг Solo и раннер поправки.
+Завершено: **0.39227** (Δ к `E-20261130-stage2-all-diverse` **−0.00002**
+[−0.00024, +0.00019]). Официальный протокол `tools/evaluate_residual.py`:
+
+| Метрика | Δ |
+|---|---:|
+| полный val | −0.00002 |
+| reweighted (доли длин public) | −0.00002 |
+| aged-val | **−0.00018** |
+| recall@30 на `101–300` | **−0.00155** |
+
+`gate_passed: false`. Добавление позиции события в исторических косинусах не помогает:
+на длинных лентах recall@30 даже слегка падает, aged-дельта отрицательная.
+
+**Решение: rejected.** Плечо с давностью не лучше контрольного; в ансамбль не берём,
+`rank-gap` не запускали.
