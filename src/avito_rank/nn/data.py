@@ -60,6 +60,7 @@ class FeedBlock:
     h_emb: np.ndarray         # [H] int32 row in `table`
     table: np.ndarray         # [U + 1, 128] int8, row 0 = zeros
     tabular: np.ndarray | None = None  # [C, T], ordered by configured feature names
+    train_positions: np.ndarray | None = None  # [C] 0-based display position; train split only
 
     def __len__(self) -> int:
         return len(self.feed_id)
@@ -258,9 +259,20 @@ def _embedding_table(feeds: pl.DataFrame, split: str) -> tuple[np.ndarray, np.nd
     return unique, table
 
 
+def _train_positions(feeds: pl.DataFrame, c_len: np.ndarray) -> np.ndarray:
+    """0-based display position of every train candidate. Train rows are shuffled inside a feed,
+    so the real `pos` column (it keeps gaps of filtered impressions) is used when present; the
+    row order is only a fallback for synthetic frames without `pos`."""
+    if "pos" in feeds.columns:
+        return _flat(feeds, "pos", c_len, np.int64)
+    return (np.concatenate([np.arange(n, dtype=np.int64) for n in c_len])
+            if len(c_len) else np.zeros(0, np.int64))
+
+
 def _build_block(feeds: pl.DataFrame, paths: list[Path], split: str, data_cfg: dict,
                  tabular_columns: list[str] | None, train_cap_t1: int | None,
-                 embedding: tuple[np.ndarray, np.ndarray] | None = None) -> FeedBlock:
+                 embedding: tuple[np.ndarray, np.ndarray] | None = None,
+                 include_train_pos: bool = False) -> FeedBlock:
     """One FeedBlock from already filtered rows; `embedding` shares a shard-level table across windows."""
     has_target = split != "test"
     tabular = _hybrid_features(paths, feeds, split, data_cfg, tabular_columns) if tabular_columns else None
@@ -312,6 +324,9 @@ def _build_block(feeds: pl.DataFrame, paths: list[Path], split: str, data_cfg: d
         h_emb=local(h_idx),
         table=table,
         tabular=tabular,
+        train_positions=(
+            _train_positions(feeds, c_len) if include_train_pos else None
+        ),
     )
 
 
@@ -356,32 +371,42 @@ def _concat_blocks(blocks: list[FeedBlock]) -> FeedBlock:
         h_emb=np.concatenate([block.h_emb for block in blocks]),
         table=table,
         tabular=None if tabular[0] is None else np.concatenate(tabular),
+        train_positions=(
+            np.concatenate([block.train_positions for block in blocks])
+            if all(block.train_positions is not None for block in blocks) else None
+        ),
     )
 
 
 def read_feeds(paths: list[Path], split: str, train_cap_t1: int | None = None,
-               data_cfg: dict | None = None, tabular_columns: list[str] | None = None) -> FeedBlock:
+               data_cfg: dict | None = None, tabular_columns: list[str] | None = None,
+               include_train_pos: bool = False) -> FeedBlock:
     """Feeds of `paths`. With `data.train_windows` (train only) every window uses its own
-    item-statistics cutoff and extra feature versions; one shard may contribute rows to several."""
+    item-statistics cutoff and extra feature versions; one shard may contribute rows to several.
+    `include_train_pos` records 0-based display positions (`pos`) for `train` only (never for val/test)."""
     data_cfg = data_cfg or {}
+    train_pos = bool(include_train_pos) and split == "train"
     has_target = split != "test"
     windows = train_windows(data_cfg) if split == "train" and data_cfg.get("train_windows") else None
     dates = _date_filter(data_cfg) if split == "train" and windows is None else None
     columns = ["feed_id", "user_embedding", *CANDIDATE, *HISTORY] + (["target"] if has_target else [])
+    if train_pos:
+        columns.append("pos")
     if split == "train" and (windows is not None or dates is not None):
         columns.append("timestamp")
     feeds = pl.concat([pl.read_parquet(p, columns=columns) for p in paths])
     if windows is None:
         if dates is not None:
             feeds = feeds.filter(dates)
-        return _build_block(feeds, paths, split, data_cfg, tabular_columns, train_cap_t1)
+        return _build_block(feeds, paths, split, data_cfg, tabular_columns, train_cap_t1,
+                            include_train_pos=train_pos)
     embedding = _embedding_table(feeds, split)
     blocks = []
     for window in windows:
         subset = feeds.filter(_date_filter(window))
         if len(subset):
             blocks.append(_build_block(subset, paths, split, window, tabular_columns, train_cap_t1,
-                                       embedding=embedding))
+                                       embedding=embedding, include_train_pos=train_pos))
     return _concat_blocks(blocks)
 
 
@@ -421,12 +446,16 @@ def collate(block: FeedBlock, feeds: np.ndarray, neg_per_feed: int = 0, rng: np.
     }
     if block.tabular is not None:
         out["tabular"] = np.zeros((b, n, block.tabular.shape[1]), np.float32)
+    if block.train_positions is not None:
+        out["pos"] = np.zeros((b, n), np.int64)
     out["user"] = block.user[feeds]  # int8; user rows are never missing (zeros at worst)
     for i, (k, rows) in enumerate(zip(feeds, picked)):
         m = len(rows)
         out["floats"][i, :m] = block.floats[rows]
         if block.tabular is not None:
             out["tabular"][i, :m] = block.tabular[rows]
+        if block.train_positions is not None:
+            out["pos"][i, :m] = block.train_positions[rows]
         out["category"][i, :m] = block.category[rows]
         emb = block.c_emb[rows]
         out["c_emb"][i, :m] = block.table[emb]

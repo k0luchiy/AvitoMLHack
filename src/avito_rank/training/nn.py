@@ -62,7 +62,7 @@ DECOUPLED_ONLY_DEFAULTS = dict(
 )
 SOLO_ONLY_DEFAULTS = dict(
     num_intents=12, hybrid_hstu=False, hstu_min_denom=1.0,
-    empty_hist_prob=0.04, hist_event_dropout=0.10,
+    empty_hist_prob=0.04, hist_event_dropout=0.10, use_pos_tower=False,
 )
 COLLAB_STREAM_DEFAULTS = dict(
     cf_dropout=0.35, it_dropout=0.20, gd1_dropout=0.25,
@@ -103,7 +103,7 @@ SOLO_KEYS = (
     "hybrid_hstu", "hstu_min_denom", "candidate_attention", "use_numeric_ple", "numeric_bins",
     "tabular_columns", "cf_dropout", "it_dropout", "gd1_dropout",
     "empty_hist_prob", "hist_event_dropout",
-    "nonzero_cf_coverage", "mask_cf_on_empty_hist",
+    "nonzero_cf_coverage", "mask_cf_on_empty_hist", "use_pos_tower",
 )
 
 GRAPH_DEFAULTS = dict(
@@ -304,11 +304,13 @@ class TrainFeeds(IterableDataset):
 
     def __init__(self, paths: list[Path], batch_feeds: int, neg_per_feed: int, seed: int, *,
                  train_cap_t1=None, data_cfg=None, tabular_columns=None, attention_budget=None,
-                 full_batches_only=True, buffer_feeds: int | None = None):
+                 full_batches_only=True, buffer_feeds: int | None = None,
+                 include_train_pos: bool = False):
         self.paths, self.batch_feeds, self.neg_per_feed, self.seed = paths, batch_feeds, neg_per_feed, seed
         self.train_cap_t1, self.data_cfg, self.tabular_columns = train_cap_t1, data_cfg, tabular_columns
         self.attention_budget, self.full_batches_only = attention_budget, full_batches_only
         self.buffer_feeds = int(buffer_feeds or 4 * batch_feeds)
+        self.include_train_pos = bool(include_train_pos)
         if self.buffer_feeds < batch_feeds:
             raise ValueError("buffer_feeds must be at least batch_feeds")
 
@@ -321,7 +323,8 @@ class TrainFeeds(IterableDataset):
             emitted = False
             for path in rng.permutation(mine):
                 block = read_feeds([Path(path)], "train", train_cap_t1=self.train_cap_t1,
-                                   data_cfg=self.data_cfg, tabular_columns=self.tabular_columns)
+                                   data_cfg=self.data_cfg, tabular_columns=self.tabular_columns,
+                                   include_train_pos=self.include_train_pos)
                 if not len(block):
                     continue
                 positives = np.add.reduceat(block.target.astype(np.int64), block.c_off[:-1])
@@ -643,7 +646,8 @@ def train_nn(cfg: Config) -> dict:
     budget = params["attention_budget"] if full else None
     stream = TrainFeeds(files, params["batch_feeds"], params["neg_per_feed"], stream_seed, train_cap_t1=train_cap_t1,
                         data_cfg=data_cfg, tabular_columns=tabular_columns, attention_budget=budget,
-                        full_batches_only=not full, buffer_feeds=params["buffer_feeds"])
+                        full_batches_only=not full, buffer_feeds=params["buffer_feeds"],
+                        include_train_pos=bool(params.get("use_pos_tower")))
     workers = min(params["workers"], len(files))
     loader = DataLoader(stream, batch_size=None, num_workers=workers, pin_memory=device.type == "cuda",
                         prefetch_factor=params["prefetch_factor"] if workers else None, persistent_workers=bool(workers),

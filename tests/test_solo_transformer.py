@@ -1244,3 +1244,92 @@ def test_solo_modality_dropout_masks_floats_as_nan_for_numeric(monkeypatch):
         dropped = model(all_hist_batch, modality_dropout=1.0)
         expected = model(nan_zero_batch, modality_dropout=0.0)
     torch.testing.assert_close(dropped, expected, rtol=1e-5, atol=1e-5)
+
+
+def test_solo_pos_tower_train_only_zero_init_and_gradients():
+    torch.manual_seed(5)
+    model = SoloTransformerRanker(
+        width=16, heads=2, dropout=0.0, enc_layers=1, cross_layers=1, set_layers=1,
+        num_intents=4, pair_metrics=2, pair_proj_dim=8, pair_gates=2,
+        tabular_columns=MONO_TABULAR_COLUMNS, cf_dropout=0.0, it_dropout=0.0, gd1_dropout=0.0,
+        empty_hist_prob=0.0, hist_event_dropout=0.0, use_pos_tower=True,
+    )
+    batch = _make_solo_batch(b=2, c=6, h=5, seed=7)
+    pos = torch.tensor([[0, 3, 1, 5, 2, 4], [7, 0, 2, 9, 1, 3]])
+    with_pos = {**batch, "pos": pos}
+
+    # Zero-init keeps b_pos == 0 exactly, so train-mode outputs equal the no-pos run bitwise.
+    model.train()
+    logits_no, content_no = model(batch, return_aux=True)
+    logits_pos, content_pos = model(with_pos, return_aux=True)
+    torch.testing.assert_close(logits_pos, logits_no, rtol=0, atol=0)
+    torch.testing.assert_close(content_pos, content_no, rtol=0, atol=0)
+
+    # A trained tower changes the score only in train mode.
+    with torch.no_grad():
+        model.pos_tower[-1].weight.normal_(std=0.5)
+        model.pos_tower[-1].bias.fill_(0.3)
+    logits_shift, content_shift = model(with_pos, return_aux=True)
+    assert not torch.allclose(logits_shift, logits_no, rtol=0, atol=0)
+    assert not torch.allclose(content_shift, content_no, rtol=0, atol=0)
+
+    model.eval()
+    with torch.no_grad():
+        eval_no = model(batch)
+        eval_pos = model(with_pos)
+        eval_other = model({**batch, "pos": pos.flip(1)})
+    torch.testing.assert_close(eval_pos, eval_no, rtol=0, atol=0)
+    torch.testing.assert_close(eval_other, eval_no, rtol=0, atol=0)
+
+    # Gradients reach the tower; the eval path stays finite.
+    model.train()
+    logits, content = model(with_pos, return_aux=True)
+    (logits.sum() + 0.2 * content.sum()).backward()
+    for parameter in (model.pos_emb.weight, model.pos_feed_emb.weight, model.pos_tower[0].weight):
+        assert parameter.grad is not None and torch.isfinite(parameter.grad).all()
+
+
+def test_read_feeds_train_positions_use_real_pos_and_never_for_val(tmp_path, monkeypatch):
+    from test_nn_ranker import write_split
+
+    monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "competition"))
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "work"))
+    load_embeddings.cache_clear()
+    write_split(tmp_path / "competition", "train", 4, 61)
+    write_split(tmp_path / "competition", "val", 2, 62)
+    train_paths = sorted((tmp_path / "competition" / "train" / "impressions").glob("*.parquet"))
+    val_paths = sorted((tmp_path / "competition" / "val" / "impressions").glob("*.parquet"))
+
+    # Train rows are shuffled inside a feed: `pos` (with gaps) is the display position, not the row index.
+    frame = pl.read_parquet(train_paths[0])
+    pos_lists = [[int(2 * i + 1) for i in range(len(row))] for row in frame["item_id"].to_list()]
+    frame.with_columns(pl.Series("pos", pos_lists, dtype=pl.List(pl.Int16))).write_parquet(train_paths[0])
+
+    block = nn_data.read_feeds(train_paths[:1], "train", include_train_pos=True)
+    assert block.train_positions is not None
+    np.testing.assert_array_equal(
+        block.train_positions, np.concatenate([np.asarray(p, np.int64) for p in pos_lists])
+    )
+    sizes = np.diff(block.c_off)
+    assert not np.array_equal(block.train_positions, np.concatenate([np.arange(n) for n in sizes]))
+
+    # val never reads or exposes `pos`, even when explicitly asked.
+    assert nn_data.read_feeds(val_paths, "val", include_train_pos=True).train_positions is None
+    assert nn_data.read_feeds(train_paths[:1], "train").train_positions is None
+
+    batch = nn_data.collate(block, np.arange(len(block)))
+    assert "pos" in batch and batch["pos"].dtype == np.int64
+    for i, size in enumerate(sizes):
+        np.testing.assert_array_equal(batch["pos"][i, :size], block.train_positions[block.c_off[i]:block.c_off[i + 1]])
+        assert (batch["pos"][i, size:] == 0).all()
+    load_embeddings.cache_clear()
+
+
+def test_nn_config_use_pos_tower_is_solo_only():
+    params = nn_config(Config({"nn": {"arch": "solo_transformer", "use_pos_tower": True}}))
+    assert params["use_pos_tower"] is True
+    assert nn_config(Config({"nn": {"arch": "solo_transformer"}}))["use_pos_tower"] is False
+    for arch in ("mono_neuromorphic", "feed_graph", "decoupled", "decoder"):
+        with pytest.raises(ValueError, match="use_pos_tower"):
+            nn_config(Config({"nn": {"arch": arch, "use_pos_tower": True}}))
+

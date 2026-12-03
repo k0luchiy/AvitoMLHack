@@ -345,6 +345,7 @@ class SoloTransformerRanker(nn.Module):
         hist_event_dropout: float = 0.10,
         nonzero_cf_coverage: bool = False,
         mask_cf_on_empty_hist: bool = False,
+        use_pos_tower: bool = False,
     ):
         super().__init__()
         if min(enc_layers, cross_layers, set_layers, num_intents) < 0:
@@ -359,6 +360,7 @@ class SoloTransformerRanker(nn.Module):
         self.hist_event_dropout = float(hist_event_dropout)
         self.nonzero_cf_coverage = bool(nonzero_cf_coverage)
         self.mask_cf_on_empty_hist = bool(mask_cf_on_empty_hist)
+        self.use_pos_tower = bool(use_pos_tower)
         self.use_numeric_ple = use_numeric_ple
 
         self.item = nn.Linear(128, width, bias=False)
@@ -424,6 +426,19 @@ class SoloTransformerRanker(nn.Module):
             self.collab_head = None
             self.coverage_gate = None
 
+        # PAL (position-aware learning): strictly additive tower over the display position and
+        # feed length. It is used in train() only and never at eval(), so val/test get logits_rel.
+        if self.use_pos_tower:
+            self.pos_emb = nn.Embedding(301, 32)
+            self.pos_feed_emb = nn.Embedding(301, 32)
+            self.pos_tower = nn.Sequential(nn.Linear(32, 32), nn.GELU(), nn.Linear(32, 1))
+            nn.init.zeros_(self.pos_tower[-1].weight)
+            nn.init.zeros_(self.pos_tower[-1].bias)
+        else:
+            self.pos_emb = None
+            self.pos_feed_emb = None
+            self.pos_tower = None
+
         init_token_scales(
             self.item, self.user,
             (self.category, self.event_type, self.event_source, self.recency,
@@ -448,6 +463,14 @@ class SoloTransformerRanker(nn.Module):
             empty = torch.rand((b, 1), device=aug.device) < self.empty_hist_prob
             aug = aug | empty
         return aug
+
+    def _pos_bias(self, batch: dict, c_count: torch.Tensor) -> torch.Tensor | None:
+        """PAL bias `b_pos(pos, feed_len)`; train batches only, dropped entirely at eval()."""
+        if not (self.training and self.use_pos_tower and "pos" in batch):
+            return None
+        pos = batch["pos"].long().clamp(0, self.pos_emb.num_embeddings - 1)
+        feed = c_count.long().clamp(0, self.pos_feed_emb.num_embeddings - 1)[:, None]
+        return self.pos_tower(self.pos_emb(pos) + self.pos_feed_emb(feed)).squeeze(-1)
 
     def forward(self, batch: dict, *, return_aux: bool = False, modality_dropout: float = 0.0):
         c_pad = batch["c_pad"]
@@ -590,7 +613,11 @@ class SoloTransformerRanker(nn.Module):
 
         # --- Stage 5: Disentangled Collaborative Stream + Coverage Gate ---
         if self.tabular is None:
-            return (s_content, s_content) if return_aux else s_content
+            logits, content = s_content, s_content
+            bias = self._pos_bias(batch, c_count)
+            if bias is not None:
+                logits, content = logits + bias, content + bias
+            return (logits, content) if return_aux else logits
 
         tab_emb, cov = self.tabular(batch["tabular"].float(), c_pad, h_empty=(h_count == 0))
         # Detached content/context anchors prevent collab stream from pulling backbone weights
@@ -605,4 +632,7 @@ class SoloTransformerRanker(nn.Module):
         gate = torch.sigmoid(self.coverage_gate(gate_in.to(self.coverage_gate[0].weight.dtype))).squeeze(-1)
 
         logits = s_content + gate * delta_collab
+        bias = self._pos_bias(batch, c_count)
+        if bias is not None:
+            logits, s_content = logits + bias, s_content + bias
         return (logits, s_content) if return_aux else logits
