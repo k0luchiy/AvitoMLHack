@@ -6,7 +6,7 @@ owner: k0luchiy
 created: 2026-11-30
 baseline: E-20261130-blend-all-diverse
 decision: inconclusive
-public_ndcg: null
+public_ndcg: 0.38272       # public LB
 val_ndcg: 0.39229
 delta: 0.00030
 delta_ci95: [-0.00028, 0.00092]

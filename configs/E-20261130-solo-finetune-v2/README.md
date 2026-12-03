@@ -6,7 +6,7 @@ owner: k0luchiy
 created: 2026-11-30
 baseline: E-20261129-solo-gate2
 decision: accepted
-public_ndcg: null
+public_ndcg: 0.38145       # public LB
 val_ndcg: 0.39096
 delta: 0.00678
 delta_ci95: [0.00484, 0.00866]
