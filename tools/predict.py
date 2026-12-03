@@ -39,6 +39,8 @@ def main():
     if (args.set or args.max_shards or args.pred_name or args.oof) and not args.output:
         parser.error("--set / --max-shards / --pred-name / --oof change the scores: give --output")
     cfg = load_config(args.config, args.set)
+    if cfg.get("residual") is not None:
+        parser.error("this experiment requires the Solo residual predictor, unavailable in this revision")
     if args.oof and not (cfg.get("cv") or (cfg.get("nn") or {}).get("val_cv_folds")):
         parser.error("--oof requires a cv config or nn.val_cv_folds")
     if cfg.get("blend"):  # members' {split}_pred.parquet (run tools/predict.py for each member first)
