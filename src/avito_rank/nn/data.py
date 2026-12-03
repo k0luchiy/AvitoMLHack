@@ -378,6 +378,35 @@ def _concat_blocks(blocks: list[FeedBlock]) -> FeedBlock:
     )
 
 
+def select_feeds(block: FeedBlock, feeds: np.ndarray) -> FeedBlock:
+    """Sub-block with the given feed indices (in the given order); shares the embedding table."""
+    feeds = np.asarray(feeds, dtype=np.int64)
+    c_len = block.c_off[feeds + 1] - block.c_off[feeds]
+    h_len = block.h_off[feeds + 1] - block.h_off[feeds]
+    c_rows = (np.concatenate([np.arange(block.c_off[k], block.c_off[k + 1]) for k in feeds])
+              if len(feeds) else np.zeros(0, np.int64))
+    h_rows = (np.concatenate([np.arange(block.h_off[k], block.h_off[k + 1]) for k in feeds])
+              if len(feeds) else np.zeros(0, np.int64))
+    return FeedBlock(
+        feed_id=block.feed_id[feeds],
+        user=block.user[feeds],
+        c_off=_offsets(c_len),
+        item_id=block.item_id[c_rows],
+        floats=block.floats[c_rows],
+        category=block.category[c_rows],
+        c_emb=block.c_emb[c_rows],
+        target=None if block.target is None else block.target[c_rows],
+        h_off=_offsets(h_len),
+        h_category=block.h_category[h_rows],
+        h_type=block.h_type[h_rows],
+        h_source=block.h_source[h_rows],
+        h_emb=block.h_emb[h_rows],
+        table=block.table,
+        tabular=None if block.tabular is None else block.tabular[c_rows],
+        train_positions=None if block.train_positions is None else block.train_positions[c_rows],
+    )
+
+
 def read_feeds(paths: list[Path], split: str, train_cap_t1: int | None = None,
                data_cfg: dict | None = None, tabular_columns: list[str] | None = None,
                include_train_pos: bool = False) -> FeedBlock:

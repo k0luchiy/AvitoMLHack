@@ -1333,3 +1333,102 @@ def test_nn_config_use_pos_tower_is_solo_only():
         with pytest.raises(ValueError, match="use_pos_tower"):
             nn_config(Config({"nn": {"arch": arch, "use_pos_tower": True}}))
 
+
+def test_select_feeds_matches_offsets_and_keeps_order(tmp_path, monkeypatch):
+    from test_nn_ranker import write_split
+
+    monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "competition"))
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "work"))
+    load_embeddings.cache_clear()
+    write_split(tmp_path / "competition", "val", 6, 81)
+    val_paths = sorted((tmp_path / "competition" / "val" / "impressions").glob("*.parquet"))
+    block = nn_data.read_feeds(val_paths, "val")
+    subset = nn_data.select_feeds(block, np.array([4, 1, 3]))
+
+    np.testing.assert_array_equal(subset.feed_id, block.feed_id[[4, 1, 3]])
+    np.testing.assert_array_equal(np.diff(subset.c_off), np.diff(block.c_off)[[4, 1, 3]])
+    np.testing.assert_array_equal(np.diff(subset.h_off), np.diff(block.h_off)[[4, 1, 3]])
+    for i, k in enumerate([4, 1, 3]):
+        np.testing.assert_array_equal(subset.floats[subset.c_off[i]:subset.c_off[i + 1]],
+                                      block.floats[block.c_off[k]:block.c_off[k + 1]])
+        np.testing.assert_array_equal(subset.item_id[subset.c_off[i]:subset.c_off[i + 1]],
+                                      block.item_id[block.c_off[k]:block.c_off[k + 1]])
+        np.testing.assert_array_equal(subset.target[subset.c_off[i]:subset.c_off[i + 1]],
+                                      block.target[block.c_off[k]:block.c_off[k + 1]])
+    assert subset.table is block.table
+    assert subset.train_positions is None
+    load_embeddings.cache_clear()
+
+
+def test_nn_val_cv_oof_and_fold_averaging(tmp_path, monkeypatch):
+    from test_nn_ranker import write_split
+    from avito_rank.training.nn import build_model
+
+    monkeypatch.setenv("AVITO_DATA_DIR", str(tmp_path / "competition"))
+    monkeypatch.setenv("AVITO_WORK_DIR", str(tmp_path / "work"))
+    load_embeddings.cache_clear()
+    write_split(tmp_path / "competition", "train", 8, 71)
+    write_split(tmp_path / "competition", "val", 6, 72)
+    write_split(tmp_path / "competition", "test", 2, 73, with_target=False)
+
+    model_params = {
+        "arch": "solo_transformer", "width": 8, "heads": 2, "dropout": 0.0,
+        "enc_layers": 1, "cross_layers": 1, "set_layers": 1, "num_intents": 2,
+        "pair_metrics": 2, "pair_proj_dim": 4, "pair_gates": 2,
+        "hybrid_hstu": False, "hstu_min_denom": 1.0, "candidate_attention": True,
+        "use_numeric_ple": False, "tabular_columns": None,
+        "cf_dropout": 0.0, "it_dropout": 0.0, "gd1_dropout": 0.0,
+        "empty_hist_prob": 0.0, "hist_event_dropout": 0.0,
+        "nonzero_cf_coverage": False, "mask_cf_on_empty_hist": False,
+        "use_pos_tower": False,
+    }
+    torch.manual_seed(3)
+    init_model = build_model(model_params)
+    (tmp_path / "init").mkdir()
+    torch.save(init_model.state_dict(), tmp_path / "init" / "model.pt")
+
+    cfg = Config({
+        "_path": str(tmp_path / "cv.py"), "update_readme": False,
+        "experiment": {"id": "E-test-nn-cv", "seed": 5, "baseline": ""},
+        "data": {"feature_version": "v1"},
+        "nn": {
+            **{k: v for k, v in model_params.items() if k != "arch"},
+            "arch": "solo_transformer", "loss": "listwise_softmax", "use_tabular": False,
+            "init_weights": str(tmp_path / "init" / "model.pt"),
+            "val_cv_folds": 2, "val_cv_epochs": 1, "batch_feeds": 2, "eval_batch_feeds": 2,
+            "max_steps": 2, "warmup": 1, "workers": 0, "device": "cpu", "ema": None,
+        },
+        "hooks": [],
+    })
+    train(cfg)
+
+    run = tmp_path / "work" / "runs" / "E-test-nn-cv"
+    meta = json.loads((run / "model" / "model.json").read_text())
+    assert meta["type"] == "nn_cv" and meta["folds"] == 2
+    assert sorted(p.name for p in (run / "model").glob("fold_*.pt")) == ["fold_0.pt", "fold_1.pt"]
+    saved = pl.read_parquet(run / "val_pred.parquet")
+    assert saved["feed_id"].n_unique() == 6 and saved["score"].is_finite().all()
+
+    # Honest OOF: each val feed is scored by its held-out fold model, so predict_nn(oof=True)
+    # must reproduce the training OOF predictions exactly.
+    oof = predict_nn(run / "model", "val", device="cpu", oof=True)
+    joined = saved.join(oof.rename({"score": "again"}), on=["feed_id", "item_id"], validate="1:1")
+    assert joined.height == saved.height
+    np.testing.assert_allclose(joined["score"].to_numpy(), joined["again"].to_numpy(), atol=1e-5)
+
+    # Test uses the mean of per-feed z-scores of both fold models.
+    test = predict_nn(run / "model", "test", device="cpu")
+    assert test.height > 0 and test["score"].is_finite().all()
+    per_feed = test.group_by("feed_id").agg(pl.col("score").mean().alias("m"))
+    assert per_feed["m"].abs().max() < 1e-5
+
+    # --oof is val-only.
+    with pytest.raises(ValueError, match="split='val'"):
+        predict_nn(run / "model", "test", device="cpu", oof=True)
+
+    # One fold is not a CV split.
+    with pytest.raises(ValueError, match="val_cv_folds"):
+        nn_config(Config({"nn": {"arch": "solo_transformer", "val_cv_folds": 1}}))
+    load_embeddings.cache_clear()
+
+
