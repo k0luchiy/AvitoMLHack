@@ -25,9 +25,10 @@ from ..core.config import Config
 from ..core.paths import run_dir
 from ..core.registry import HOOKS, LOSSES
 from ..loaders.reader import impression_files
+from ..metrics import ndcg
 from ..nn.components import N_NUMERIC_FEATURES, feed_numeric_values, normalize_pointwise_mode
 from ..nn.data import (CANDIDATE, COLLAB_COLUMNS, HISTORY, FeedBlock, collate, feed_batches,
-                       read_feeds, validate_tabular_config)
+                       read_feeds, select_feeds, validate_tabular_config)
 from ..nn.decoupled import DecoupledTransformerRanker
 from ..nn.feed_graph import FeedGraphRanker
 from ..nn.model import NNRanker
@@ -63,6 +64,7 @@ DECOUPLED_ONLY_DEFAULTS = dict(
 SOLO_ONLY_DEFAULTS = dict(
     num_intents=12, hybrid_hstu=False, hstu_min_denom=1.0,
     empty_hist_prob=0.04, hist_event_dropout=0.10, use_pos_tower=False,
+    val_cv_folds=0, val_cv_epochs=2, val_cv_seed=0,
 )
 COLLAB_STREAM_DEFAULTS = dict(
     cf_dropout=0.35, it_dropout=0.20, gd1_dropout=0.25,
@@ -245,6 +247,14 @@ def nn_config(cfg: Config) -> dict:
             raise ValueError("nn.hstu_min_denom must be finite and >= 1.0")
         if float(params["backbone_lr_mult"]) <= 0.0:
             raise ValueError("nn.backbone_lr_mult must be positive")
+        if int(params["val_cv_folds"]) == 1:
+            raise ValueError("nn.val_cv_folds must be 0 (off) or at least 2")
+        if int(params["val_cv_folds"]) < 0:
+            raise ValueError("nn.val_cv_folds must be nonnegative")
+        if int(params["val_cv_epochs"]) < 1:
+            raise ValueError("nn.val_cv_epochs must be positive")
+        if int(params["val_cv_seed"]) < 0:
+            raise ValueError("nn.val_cv_seed must be nonnegative")
     elif arch == "decoder":
         if raw.get("use_tabular"):
             raise ValueError("nn.use_tabular requires mono_neuromorphic, feed_graph or decoupled (or solo_transformer)")
@@ -343,6 +353,29 @@ class TrainFeeds(IterableDataset):
                         yield [collate(block, batches[index])]
             if not emitted:
                 raise ValueError(f"train worker {worker}: no usable batches in {len(mine)} shards")
+
+
+class BlockTrainFeeds(IterableDataset):
+    """Endless shuffled batches of one in-memory FeedBlock (NN CV on val folds).
+
+    Kept worker-free on purpose: the block is already in RAM, and forking/spawning it into
+    DataLoader workers would copy gigabytes per fold.
+    """
+
+    def __init__(self, block: FeedBlock, batch_feeds: int, seed: int):
+        if batch_feeds < 1:
+            raise ValueError("batch_feeds must be positive")
+        self.block, self.batch_feeds, self.seed = block, batch_feeds, seed
+
+    def __iter__(self):
+        rng = np.random.default_rng(self.seed)
+        while True:
+            feeds = rng.permutation(len(self.block))
+            if len(feeds) < self.batch_feeds:
+                yield collate(self.block, feeds)
+                continue
+            for start in range(0, len(feeds) - self.batch_feeds + 1, self.batch_feeds):
+                yield collate(self.block, feeds[start:start + self.batch_feeds])
 
 
 def group_by_lengths(block: FeedBlock, feeds: np.ndarray) -> np.ndarray:
@@ -453,6 +486,17 @@ def fit_numeric_bins(files, data_cfg, train_cap_t1, seed, *,
         quantiles = np.quantile(finite, fractions)
         out.append((np.unique(quantiles) if unique_bins else quantiles).tolist())
     return out
+
+
+def _checkpoint_numeric_bins(path: Path | None) -> list | None:
+    """`numeric_bins` stored next to a checkpoint, if it is a full set (legacy files lack it)."""
+    if path is None:
+        return None
+    meta_path = path.with_name("model.json")
+    if not meta_path.exists():
+        return None
+    bins = json.loads(meta_path.read_text()).get("params", {}).get("numeric_bins")
+    return bins if bins and len(bins) == N_NUMERIC_FEATURES else None
 
 
 def _resolve_init_weights(value: str | Path | None) -> Path | None:
@@ -593,6 +637,8 @@ def optimizer_for(model, params, no_decay_mode: bool):
 
 def train_nn(cfg: Config) -> dict:
     params = nn_config(cfg)
+    if int(params.get("val_cv_folds", 0)):
+        return train_nn_cv(cfg, params)
     arch = params["arch"]
     mono = arch == "mono_neuromorphic"
     graph = arch == "feed_graph"
@@ -671,12 +717,7 @@ def train_nn(cfg: Config) -> dict:
             model_params.pop("tabular_columns", None)
             model_params.update(arch=arch, tabular_features=len(tabular_columns or []))
         if params.get("use_numeric_ple"):
-            pre_bins = None
-            if init_weights_path is not None and init_weights_path.with_name("model.json").exists():
-                pre_meta = json.loads(init_weights_path.with_name("model.json").read_text())
-                candidate_bins = pre_meta.get("params", {}).get("numeric_bins")
-                if candidate_bins and len(candidate_bins) == N_NUMERIC_FEATURES:
-                    pre_bins = candidate_bins
+            pre_bins = _checkpoint_numeric_bins(init_weights_path)
             if resume_state is not None:
                 candidate_bins = resume_state.get("model_params", {}).get("numeric_bins")
                 if candidate_bins and len(candidate_bins) == N_NUMERIC_FEATURES:
@@ -906,6 +947,257 @@ def train_nn(cfg: Config) -> dict:
     return runner.results
 
 
+def _feed_zscore(scores: np.ndarray, block: FeedBlock) -> np.ndarray:
+    """Per-feed z-score of scores laid out in block row order (feeds are contiguous)."""
+    sizes = np.diff(block.c_off).astype(np.int64)
+    counts = np.maximum(sizes, 1)
+    values = np.asarray(scores, np.float64)
+    centered = values - np.repeat(np.add.reduceat(values, block.c_off[:-1]) / counts, sizes)
+    std = np.sqrt(np.repeat(np.add.reduceat(centered ** 2, block.c_off[:-1]) / counts, sizes))
+    return (centered / np.maximum(std, 1e-9)).astype(np.float32)
+
+
+def train_nn_cv(cfg: Config, params: dict) -> dict:
+    """5-fold OOF finetune of a trained Solo on val (`nn.val_cv_folds`).
+
+    Fold k trains on the other folds of val and is evaluated on fold k every ~0.25 epoch;
+    the best held-fold state is kept for OOF val, honest aged-val and test (mean of the
+    per-feed z-scores of the fold models). Val rows come from the same `user_folds` split
+    as Stage2, so users never cross folds.
+    """
+    from .cv import user_folds
+
+    if params["arch"] != "solo_transformer":
+        raise ValueError("nn.val_cv_folds is implemented for arch='solo_transformer' only")
+    if params.get("resume_from"):
+        raise ValueError("nn.resume_from is not supported with nn.val_cv_folds")
+    folds = int(params["val_cv_folds"])
+    train_cap_t1 = params["train_cap_t1"]
+    tabular = bool(params.get("use_tabular"))
+    tabular_columns = (params["tabular_columns"] or MONO_TABULAR_COLUMNS) if tabular else None
+    data_cfg = cfg.data.to_dict()
+    if tabular_columns:
+        validate_tabular_config(data_cfg, tabular_columns)
+    init_weights_path = _resolve_init_weights(params.get("init_weights"))
+
+    out, sink, seed = prepare_run(cfg)
+    device = torch.device(params["device"] if torch.cuda.is_available() or params["device"] == "cpu" else "cpu")
+    amp = bool(params["amp"]) and device.type == "cuda"
+    started = time.time()
+
+    val_paths = impression_files("val")
+    val_block = read_feeds(val_paths, "val", data_cfg=data_cfg, tabular_columns=tabular_columns)
+    if val_block.target is None or not len(val_block):
+        raise ValueError("nn.val_cv_folds needs a non-empty labelled val split")
+    val_frame = block_frame(val_block)
+    if init_weights_path is None:
+        raise ValueError("nn.val_cv_folds needs nn.init_weights (start each fold from the trained ranker)")
+
+    meta = pl.concat([pl.read_parquet(p, columns=["feed_id", "user_id"]) for p in val_paths])
+    fold_seed = int(params["val_cv_seed"])
+    fold_by_feed = dict(zip(meta["feed_id"].to_list(), user_folds(
+        meta["user_id"].to_numpy(), folds, fold_seed).tolist()))
+    fold = np.array([fold_by_feed[int(feed)] for feed in val_block.feed_id], np.int64)
+    logger.info(f"nn cv: {folds} folds by user, val {val_block.feed_id.shape[0]} feeds, "
+                f"{len(val_block.item_id)} candidates, init {init_weights_path}")
+
+    model_params = {k: params[k] for k in SOLO_KEYS if k in params}
+    model_params["arch"] = params["arch"]
+    model_params["tabular_columns"] = list(tabular_columns) if tabular_columns else None
+    if params.get("use_numeric_ple"):
+        bins = _checkpoint_numeric_bins(init_weights_path)
+        if bins is None:
+            bins = fit_numeric_bins(impression_files("train"), data_cfg, train_cap_t1, seed,
+                                    value_fn=feed_numeric_values, unique_bins=False)
+        model_params["numeric_bins"] = bins
+    init_state = torch.load(init_weights_path, map_location="cpu", weights_only=True)
+    model_for_params = build_model(model_params)
+    n_params = sum(p.numel() for p in model_for_params.parameters())
+    del model_for_params
+
+    runner = Runner(cfg, out, None, val_frame["target"].to_numpy(), val_frame["feed_id"].to_numpy(),
+                    [HOOKS.build(h) for h in cfg.hooks], keep_last=False)
+    for hook in runner.hooks:
+        hook.before_run(runner)
+
+    batch_feeds = int(params["batch_feeds"])
+    epochs = int(params["val_cv_epochs"])
+    oof = np.full(len(val_block.item_id), np.nan, np.float64)
+    fold_states, fold_ndcg, fold_steps, feeds_seen, rows_seen = [], [], [], 0, 0
+
+    def train_fold(k: int, train_block: FeedBlock, held_block: FeedBlock) -> tuple[dict, float, int, np.ndarray]:
+        steps_per_epoch = max(1, len(train_block) // batch_feeds)
+        total = steps_per_epoch * epochs
+        eval_every = max(1, steps_per_epoch // 4)
+        held_feed = np.repeat(held_block.feed_id, np.diff(held_block.c_off))
+        held_y = held_block.target
+
+        torch.manual_seed(seed + k)
+        model = build_model(model_params).to(device)
+        missing, unexpected = model.load_state_dict(init_state, strict=False)
+        logger.info(f"fold {k}: init_weights missing={len(missing)}, unexpected={unexpected}")
+        ema = (AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(params["ema"]))
+               if params.get("ema") else None)
+        loss_fn = LOSSES.build({"type": params["loss"]})
+        optimizer = optimizer_for(model, params, True)
+        warmup = max(1, int(params["warmup"]))
+        scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: (
+            (step + 1) / warmup if step < warmup else
+            0.05 + 0.95 * 0.5 * (1 + np.cos(np.pi * min(1.0, (step - warmup) / max(1, total - warmup))))
+        ), last_epoch=-1)
+        loader = DataLoader(BlockTrainFeeds(train_block, batch_feeds, seed + 1000 * k), batch_size=None, num_workers=0)
+
+        def evaluate() -> tuple[float, dict]:
+            evaluated = ema.module if ema is not None else model
+            scores = score_block(evaluated, held_block, params["eval_batch_feeds"], device, False,
+                                 params["attention_budget"])
+            state = {key: value.detach().cpu() for key, value in evaluated.state_dict().items()}
+            return float(ndcg(held_feed, scores, held_y)), state
+
+        best_ndcg, best_state = evaluate()
+        best_step = 0
+        folder = out / "model"
+        folder.mkdir(parents=True, exist_ok=True)
+        torch.save(best_state, folder / f"fold_{k}.pt")
+        logger.info(f"fold {k}: step 0 held ndcg {best_ndcg:.5f}")
+        running = []
+        model.train()
+        for step, batch in enumerate(loader, start=1):
+            batch = to_device(batch, device)
+            optimizer.zero_grad(set_to_none=True)
+            with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=amp):
+                scores, s_content = model(batch, return_aux=True)
+            loss = loss_fn(scores.float(), batch["target"], batch["c_pad"])
+            if model.tabular is not None and float(params["aux_content_weight"]) > 0.0:
+                loss = loss + float(params["aux_content_weight"]) * loss_fn(
+                    s_content.float(), batch["target"], batch["c_pad"])
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), params["grad_clip"])
+            optimizer.step()
+            if ema is not None:
+                ema.update_parameters(model)
+            scheduler.step()
+            running.append(loss.item())
+            if step % eval_every == 0 or step == total:
+                value, state = evaluate()
+                logger.info(f"fold {k}: step {step}/{total} loss {np.mean(running):.4f} held ndcg {value:.5f}")
+                running = []
+                if value > best_ndcg:
+                    best_ndcg, best_state, best_step = value, state, step
+                    torch.save(best_state, folder / f"fold_{k}.pt")
+                model.train()
+                if step >= total:
+                    break
+
+        model.load_state_dict(best_state)
+        held_scores = score_block(model, held_block, params["eval_batch_feeds"], device, False,
+                                  params["attention_budget"])
+        logger.info(f"fold {k}: best held ndcg {best_ndcg:.5f} @ {best_step}")
+        return best_state, best_ndcg, best_step, held_scores
+
+    for k in range(folds):
+        train_idx = np.flatnonzero(fold != k)
+        held_idx = np.flatnonzero(fold == k)
+        if not len(held_idx):
+            raise ValueError(f"nn cv fold {k} is empty; reduce nn.val_cv_folds")
+        train_block = select_feeds(val_block, train_idx)
+        held_block = select_feeds(val_block, held_idx)
+        positives = np.add.reduceat(train_block.target.astype(np.int64), train_block.c_off[:-1])
+        if len(train_block) and int(positives.min()) == 0:
+            train_block = select_feeds(train_block, np.flatnonzero(positives > 0))
+        held_rows = np.concatenate([np.arange(val_block.c_off[i], val_block.c_off[i + 1]) for i in held_idx])
+        feeds_seen += len(train_block)
+        rows_seen += len(train_block.item_id)
+        state, value, best_step, held_scores = train_fold(k, train_block, held_block)
+        oof[held_rows] = held_scores
+        fold_states.append(state)
+        fold_ndcg.append(value)
+        fold_steps.append(best_step)
+        del train_block, held_block
+
+    if not np.isfinite(oof).all():
+        raise RuntimeError("nn cv: OOF predictions are incomplete")
+    runner.evaluate(int(sum(fold_steps)), lambda _: oof)
+
+    def save(folder: Path):
+        folder.mkdir(parents=True, exist_ok=True)
+        for k, state in enumerate(fold_states):
+            torch.save(state, folder / f"fold_{k}.pt")
+        meta_out = {
+            "type": "nn_cv", "params": model_params, "folds": folds, "fold_seed": fold_seed,
+            "fold_ndcg": [round(float(v), 6) for v in fold_ndcg], "fold_steps": fold_steps,
+            "data": data_cfg, "tabular_columns": tabular_columns,
+            "attention_budget": params["attention_budget"],
+            "eval_batch_feeds": params["eval_batch_feeds"],
+        }
+        (folder / "model.json").write_text(json.dumps(meta_out, indent=1))
+
+    train_info = {"feeds": feeds_seen, "rows": rows_seen, "shards": len(val_paths), "parameters": n_params,
+                  "folds": folds, "fold_ndcg": [round(float(v), 6) for v in fold_ndcg], "fold_steps": fold_steps}
+    finish(cfg, out, runner, val_frame, train_info, N_INPUTS + len(tabular_columns or []),
+           time.time() - started, save, None)
+    logger.remove(sink)
+    return runner.results
+
+
+def _predict_nn_cv(model_dir: Path, meta: dict, split: str, device: str, batch_feeds: int | None,
+                   data_cfg: dict | None, max_shards: int | None, oof: bool) -> pl.DataFrame:
+    """Score `split` with the fold models of a `nn_cv` run."""
+    from .cv import user_folds
+
+    params = meta["params"]
+    folds = int(meta["folds"])
+    if oof and split != "val":
+        raise ValueError("--oof is only defined for split='val'")
+    dev = torch.device(device if torch.cuda.is_available() else "cpu")
+    amp = dev.type == "cuda" and params.get("arch") == "decoder"
+    if batch_feeds is None:
+        batch_feeds = meta.get("eval_batch_feeds", 128)
+    attention_budget = meta.get("attention_budget")
+
+    models = []
+    for k in range(folds):
+        model = build_model(params)
+        model.load_state_dict(torch.load(model_dir / f"fold_{k}.pt", map_location="cpu", weights_only=True))
+        models.append(model.to(dev))
+
+    fold_of_feed = None
+    if oof:
+        val_meta = pl.concat([pl.read_parquet(p, columns=["feed_id", "user_id"]) for p in impression_files("val")])
+        assignment = user_folds(val_meta["user_id"].to_numpy(), folds, int(meta["fold_seed"]))
+        fold_of_feed = dict(zip(val_meta["feed_id"].to_list(), assignment.tolist()))
+
+    effective_data = {**(meta.get("data") or {}), **(data_cfg or {})}
+    files = impression_files(split)
+    if max_shards is not None:
+        if max_shards < 1:
+            raise ValueError("max_shards must be positive")
+        files = files[:max_shards]
+    parts = []
+    for path in files:
+        block = read_feeds([path], split, data_cfg=effective_data, tabular_columns=meta.get("tabular_columns"))
+        keys = block_frame(block).select("feed_id", "item_id")
+        if oof:
+            block_folds = np.array([fold_of_feed.get(int(feed), -1) for feed in block.feed_id], np.int64)
+            if (block_folds < 0).any():
+                raise ValueError(f"{path}: feeds missing from the val fold assignment")
+            scores = np.zeros(len(block.item_id), np.float32)
+            for k in range(folds):
+                index = np.flatnonzero(block_folds == k)
+                if not len(index):
+                    continue
+                sub = select_feeds(block, index)
+                rows = np.concatenate([np.arange(block.c_off[i], block.c_off[i + 1]) for i in index])
+                scores[rows] = score_block(models[k], sub, batch_feeds, dev, amp, attention_budget)
+        else:
+            total = np.zeros(len(block.item_id), np.float64)
+            for model in models:
+                total += _feed_zscore(score_block(model, block, batch_feeds, dev, amp, attention_budget), block)
+            scores = (total / folds).astype(np.float32)
+        parts.append(keys.with_columns(pl.Series("score", scores)))
+    return pl.concat(parts)
+
+
 def predict_nn(
     model_dir: Path,
     split: str,
@@ -913,9 +1205,16 @@ def predict_nn(
     batch_feeds: int | None = None,
     data_cfg: dict | None = None,
     max_shards: int | None = None,
+    oof: bool = False,
 ) -> pl.DataFrame:
-    """feed_id, item_id, score for every candidate of the split (shard by shard)."""
+    """feed_id, item_id, score for every candidate of the split (shard by shard).
+
+    `type=nn_cv` runs (5-fold finetune on val, `nn.val_cv_folds`) average the per-feed
+    z-scored scores of the fold models; with `oof=True` on val each feed is scored by the
+    fold model that did not train on it (honest aged-val)."""
     meta = json.loads((model_dir / "model.json").read_text())
+    if meta.get("type") == "nn_cv":
+        return _predict_nn_cv(model_dir, meta, split, device, batch_feeds, data_cfg, max_shards, oof)
     model = build_model(meta["params"])
     model.load_state_dict(torch.load(model_dir / "model.pt", map_location="cpu", weights_only=True))
     dev = torch.device(device if torch.cuda.is_available() else "cpu")
