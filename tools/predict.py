@@ -39,8 +39,8 @@ def main():
     if (args.set or args.max_shards or args.pred_name or args.oof) and not args.output:
         parser.error("--set / --max-shards / --pred-name / --oof change the scores: give --output")
     cfg = load_config(args.config, args.set)
-    if args.oof and not cfg.get("cv"):
-        parser.error("--oof requires a cv config")
+    if args.oof and not (cfg.get("cv") or (cfg.get("nn") or {}).get("val_cv_folds")):
+        parser.error("--oof requires a cv config or nn.val_cv_folds")
     if cfg.get("blend"):  # members' {split}_pred.parquet (run tools/predict.py for each member first)
         scores = blend_scores(args.split, cfg.blend, pred_name=args.pred_name)
     elif cfg.get("nn"):  # neural ranker (training/nn.py) reads the raw split itself
@@ -51,6 +51,7 @@ def main():
             cfg.nn.get("device", "cuda"),
             data_cfg=cfg.data,
             max_shards=args.max_shards,
+            oof=args.oof,
         )
     elif cfg.get("tabm"):  # tabular TabM ranker (training/tabm.py) reuses the feature table
         from avito_rank.training.tabm import predict_tabm
