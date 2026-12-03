@@ -1,15 +1,15 @@
 ---
 id: E-20261203-solo-ft-pal
 hypothesis: H-084     # from HYPOTHESES.md
-status: draft
+status: done
 owner: k0luchiy
 created: 2026-12-03
 baseline: E-20261203-solo-ft-v3
-decision: null           # accepted | rejected | inconclusive
+decision: rejected       # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.39078        # written by tools/train.py
+delta: -0.00013          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00097, 0.00061] # written by tools/train.py
 ---
 
 # E-20261203-solo-ft-pal
@@ -46,9 +46,44 @@ H-084 — PAL: аддитивная башня позиции показа в So
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-12-03T20:19:50, commit `unknown`, артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261203-solo-ft-pal`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.39078** |
+| val NDCG@10 | 0.27038 |
+| val NDCG@30 | 0.33770 |
+| лучший шаг | 15000 |
+| train: лент / строк | 3,682,272 / 287,031,729 |
+| признаков | 26 |
+| время обучения, с | 7788 |
+| Δ к `E-20261203-solo-ft-v3` (95% CI) | -0.00013 [-0.00097, +0.00061] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5917 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4346 (3286), recall@30 0.970, miss@30 136, 51-100: 0.3510 (3138), recall@30 0.734, miss@30 1298, 101-300: 0.2852 (5306), recall@30 0.424, miss@30 6014
+- history: 0: 0.3515 (194), recall@30 0.713, miss@30 73, 1-63: 0.3986 (1760), recall@30 0.750, miss@30 653, 64-255: 0.3945 (8293), recall@30 0.721, miss@30 4445, 256: 0.3820 (4176), recall@30 0.717, miss@30 2277
+- n_pos_bin: 1: 0.3864 (10742), recall@30 0.764, miss@30 2539, 2: 0.3860 (2217), recall@30 0.655, miss@30 1528, 3: 0.4029 (726), recall@30 0.562, miss@30 953, 4+: 0.4568 (738), recall@30 0.498, miss@30 2428
 <!-- results:end -->
 
 ## Выводы и решение
 
-Заполняется после запуска.
+Завершено: **0.39078** @15000 (лучший шаг — последний), Δ к `E-20261203-solo-ft-v3`
+**−0.00013** [−0.00097, +0.00061] и Δ к `solo-ft-fast256` (0.39102) −0.00024.
+Гейт H-084 (val ≥ 0.3918, рост `101–300`) не пройден: на `101–300` **0.2852**
+(у v3 0.2853, у fast256 0.2857) — обещанного роста длинных лент нет.
+
+Что PAL всё-таки дал: `history=0` **0.3515** (v3 0.3501, fast256 0.3553 — всё ещё хуже
+fast256) и `n_pos=4+` **0.4568** (v3 0.4555, fast256 0.4555). То есть башня слегка
+улучшает холодные/многопозитивные ленты, но суммарный эффект в пределах шума и
+существенно ниже порога.
+
+Показательно, что лучшее качество — на последнем шаге при LR 3e-5: башня адаптируется
+медленно, и 15k шагов быстрого режима ей может не хватать. Но заявленный гейт измерялся
+именно на этом бюджете, поэтому **pretrain-pal не запускаем** (правило плана: механизм
+должен сначала выиграть на файнтюне).
+
+**Решение: rejected.** Position-aware башня в текущем виде не очищает `logits_rel`
+достаточно, чтобы дать значимый прирост; направление закрыто. Для ансамбля `solo-ft-pal`
+не нужен — он не лучше `solo-val-cv` (0.39132) и `fast256` (0.39102).
+
