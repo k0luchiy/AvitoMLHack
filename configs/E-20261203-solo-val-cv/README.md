@@ -1,15 +1,15 @@
 ---
 id: E-20261203-solo-val-cv
 hypothesis: H-085
-status: draft
+status: done
 owner: k0luchiy
 created: 2026-12-03
 baseline: E-20261202-solo-ft-fast256
-decision: null           # accepted | rejected | inconclusive
+decision: rejected      # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.39132        # written by tools/train.py
+delta: 0.00030           # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00025, 0.00087] # written by tools/train.py
 ---
 
 # E-20261203-solo-val-cv
@@ -49,9 +49,44 @@ H-085. `Solo` (`0.39102`) учился только на топ-300 прод-р�
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-12-03T18:47:52, commit `unknown`, артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261203-solo-val-cv`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.39132** |
+| val NDCG@10 | 0.27119 |
+| val NDCG@30 | 0.33851 |
+| лучший шаг | 935 |
+| train: лент / строк | 57,692 / 5,559,884 |
+| признаков | 26 |
+| время обучения, с | 409 |
+| Δ к `E-20261202-solo-ft-fast256` (95% CI) | +0.00030 [-0.00025, +0.00087] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5945 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4355 (3286), recall@30 0.971, miss@30 130, 51-100: 0.3500 (3138), recall@30 0.738, miss@30 1283, 101-300: 0.2852 (5306), recall@30 0.425, miss@30 6013
+- history: 0: 0.3530 (194), recall@30 0.713, miss@30 73, 1-63: 0.4005 (1760), recall@30 0.756, miss@30 645, 64-255: 0.3948 (8293), recall@30 0.722, miss@30 4439, 256: 0.3824 (4176), recall@30 0.719, miss@30 2269
+- n_pos_bin: 1: 0.3872 (10742), recall@30 0.765, miss@30 2523, 2: 0.3858 (2217), recall@30 0.659, miss@30 1512, 3: 0.4014 (726), recall@30 0.562, miss@30 953, 4+: 0.4573 (738), recall@30 0.496, miss@30 2438
 <!-- results:end -->
 
 ## Выводы и решение
 
-Заполняется после запуска.
+Завершено: **0.39132** (лучший шаг 935 = сумма лучших шагов фолдов), Δ к
+`E-20261202-solo-ft-fast256` **+0.00030** [−0.00025, +0.00087]. CI включает 0, а гейт H-085
+(≥ 0.39250, то есть +0.0015) не пройден с большим запасом: адаптация 5-fold файнтюна к пулу
+`val` даёт в 5 раз меньше ожидаемого.
+
+Честный OOF `aged-val` (`eval_item_stats_until=2026-09-11`, `cf1-aged`): **0.38997** против
+**0.38963** у `fast256` на той же состаренной статистике — **+0.00034**. Прирост переносится
+на состаренные признаки, то есть это не переобучение на свежесть `item_stats`. При этом обе
+модели ниже абсолютного ориентира 0.39023 (`solo-finetune-v2` aged), который измерялся для
+другого чекпоинта.
+
+Срезы: `101–300` 0.2852 (у `fast256` 0.2857), `history=0` 0.3530 (0.3553), `n_pos=4+`
+0.4573 (+0.0018 к 0.4555) — структурного улучшения нет, весь эффект в пределах шума.
+
+**Решение: rejected** как основной рычаг на +0.003…+0.008; повторять 5-fold файнтюн для
+`Decoupled-λ` и `FeedGraph H-074` по плану не нужно. `solo-val-cv` остаётся
+diversity-кандидатом: это лучший Solo на полном val (0.39132) с положительной aged-дельтой,
+его вклад в бленд стоит проверить через LOO (как и вклад `solo-ft-fast256-s43`).
+
