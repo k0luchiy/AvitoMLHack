@@ -15,4 +15,5 @@ checkpoint = dict(
     save_every=10000, keep_last=2, save_best=True,
 )
 
-nn = dict(max_steps=60000, eval_every=10000)
+# init_weights comes from the finetune base; resume_from already carries the weights.
+nn = dict(max_steps=60000, eval_every=10000, init_weights=None)
