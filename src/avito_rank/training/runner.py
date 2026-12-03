@@ -219,10 +219,8 @@ def _oof_train_weights(cfg: Config, X: np.ndarray, y: np.ndarray, feed: np.ndarr
 
 def train(cfg: Config) -> dict:
     if cfg.get("residual") is not None:
-        raise NotImplementedError(
-            "This experiment requires pairwise Solo residual training. "
-            "The residual trainer is not available in this revision."
-        )
+        from .residual import train_residual
+        return train_residual(cfg)
     if cfg.get("posthoc_router"):
         from .posthoc_router import train_posthoc_router
         return train_posthoc_router(cfg)
