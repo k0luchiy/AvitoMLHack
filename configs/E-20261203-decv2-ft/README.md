@@ -1,15 +1,15 @@
 ---
 id: E-20261203-decv2-ft
 hypothesis: H-081     # from HYPOTHESES.md
-status: draft            # draft | running | done | failed | abandoned
+status: done            # draft | running | done | failed | abandoned
 owner: k0luchiy
 created: 2026-12-03
 baseline: E-20261129-decoupled-lambda-ndcg
-decision: null           # accepted | rejected | inconclusive
+decision: rejected       # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.38488        # written by tools/train.py
+delta: -0.00276          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00497, -0.00063] # written by tools/train.py
 ---
 
 # E-20261203-decv2-ft
@@ -31,9 +31,44 @@ H‑081. Отдельная табличная поправка повышает
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-12-03T19:02:35, commit `unknown`, артефакты: `/home/s0084/w/pc/work/runs/E-20261203-decv2-ft`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.38488** |
+| val NDCG@10 | 0.26242 |
+| val NDCG@30 | 0.32998 |
+| лучший шаг | 7500 |
+| train: лент / строк | 2,464,039 / 192,007,008 |
+| признаков | 26 |
+| время обучения, с | 4209 |
+| Δ к `E-20261129-decoupled-lambda-ndcg` (95% CI) | -0.00276 [-0.00497, -0.00063] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5894 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4256 (3286), recall@30 0.968, miss@30 145, 51-100: 0.3424 (3138), recall@30 0.717, miss@30 1367, 101-300: 0.2810 (5306), recall@30 0.408, miss@30 6142
+- history: 0: 0.3714 (194), recall@30 0.693, miss@30 78, 1-63: 0.3950 (1760), recall@30 0.743, miss@30 678, 64-255: 0.3871 (8293), recall@30 0.710, miss@30 4579, 256: 0.3768 (4176), recall@30 0.708, miss@30 2319
+- n_pos_bin: 1: 0.3802 (10742), recall@30 0.753, miss@30 2650, 2: 0.3809 (2217), recall@30 0.647, miss@30 1563, 3: 0.3982 (726), recall@30 0.552, miss@30 976, 4+: 0.4519 (738), recall@30 0.488, miss@30 2465
 <!-- results:end -->
 
 ## Выводы и решение
 
-Ожидает запуска.
+Завершено: **0.38488** @7500, Δ к `E-20261129-decoupled-lambda-ndcg` **−0.00276**
+[−0.00497, −0.00063]. Пик на 7.5k, к 20k качество падает (0.38476), то есть
+`decv2-pre` (0.38039) файнтюнится в 0.38488, но до цели 0.390 не добирает.
+
+Слабые места: `101–300` — 0.28099 (у однофазного `decoupled-lambda` ~0.283),
+`256+` — 0.3768, зато `history=0` **0.3714** (лучше 0.3706) и `n_pos=1` 0.3802.
+То есть disentangled-ветка действительно помогает холодным и пустым историям, но
+разрушает длинные ленты и общий агрегат.
+
+Вклад в бленд проверен LOO на фиксированных весах `blend-all-diverse`:
+замена `nn-decoupled-v1` (0.07) на `decv2-ft` — **0.39131** против 0.39199;
+замена части `decoupled-lambda` (0.18 → 0.10, +0.08 `decv2-ft`) — 0.39154.
+Оба варианта хуже, вклад отрицательный.
+
+**Решение: rejected.** `Decoupled v2` как отдельный сильный ранкер не подтвердился;
+`decv2-pre` (0.38039) остаётся приемлемым претрейном, но финальный файнтюн проигрывает
+однофазному `decoupled-lambda-ndcg` (0.38765). Направление закрыто, в финальный бленд
+`decv2-ft` не включаем.
+
