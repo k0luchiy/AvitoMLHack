@@ -472,7 +472,10 @@ class SoloTransformerRanker(nn.Module):
         feed = c_count.long().clamp(0, self.pos_feed_emb.num_embeddings - 1)[:, None]
         return self.pos_tower(self.pos_emb(pos) + self.pos_feed_emb(feed)).squeeze(-1)
 
-    def forward(self, batch: dict, *, return_aux: bool = False, modality_dropout: float = 0.0):
+    def forward(
+        self, batch: dict, *, return_aux: bool = False, modality_dropout: float = 0.0,
+        return_candidate_features: bool = False,
+    ):
         c_pad = batch["c_pad"]
         h_pad = self._augment_history_pad(batch["h_pad"])
         b, c_len = c_pad.shape
@@ -617,6 +620,8 @@ class SoloTransformerRanker(nn.Module):
             bias = self._pos_bias(batch, c_count)
             if bias is not None:
                 logits, content = logits + bias, content + bias
+            if return_candidate_features:
+                return logits, content, c_out
             return (logits, content) if return_aux else logits
 
         tab_emb, cov = self.tabular(batch["tabular"].float(), c_pad, h_empty=(h_count == 0))
@@ -635,4 +640,6 @@ class SoloTransformerRanker(nn.Module):
         bias = self._pos_bias(batch, c_count)
         if bias is not None:
             logits, s_content = logits + bias, s_content + bias
+        if return_candidate_features:
+            return logits, s_content, c_out
         return (logits, s_content) if return_aux else logits
