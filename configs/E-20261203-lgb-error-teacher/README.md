@@ -1,13 +1,13 @@
 ---
 id: E-20261203-lgb-error-teacher
 hypothesis: H-087     # from HYPOTHESES.md
-status: draft            # draft | running | done | failed | abandoned
+status: done            # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-12-03
 baseline: E-20261113-lgb-hist-v1
-decision: null           # accepted | rejected | inconclusive
+decision: rejected       # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
+val_ndcg: 0.36603        # written by tools/train.py
 delta: null              # written by tools/train.py (vs baseline)
 delta_ci95: null         # written by tools/train.py
 ---
@@ -41,9 +41,35 @@ uv run python tools/train.py configs/E-20261203-lgb-error-teacher/config.py
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-12-04T01:48:47, commit `unknown`, артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261203-lgb-error-teacher`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.36603** |
+| val NDCG@10 | 0.23676 |
+| val NDCG@30 | 0.30646 |
+| лучший шаг | 800 |
+| train: лент / строк | 186,163 / 5,880,440 |
+| признаков | 106 |
+| время обучения, с | 632 |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5638 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4056 (3286), recall@30 0.957, miss@30 188, 51-100: 0.3252 (3138), recall@30 0.682, miss@30 1500, 101-300: 0.2653 (5306), recall@30 0.364, miss@30 6527
+- history: 0: 0.3634 (194), recall@30 0.658, miss@30 86, 1-63: 0.3771 (1760), recall@30 0.714, miss@30 734, 64-255: 0.3694 (8293), recall@30 0.687, miss@30 4885, 256: 0.3547 (4176), recall@30 0.676, miss@30 2510
+- n_pos_bin: 1: 0.3601 (10742), recall@30 0.728, miss@30 2923, 2: 0.3668 (2217), recall@30 0.617, miss@30 1699, 3: 0.3784 (726), recall@30 0.519, miss@30 1047, 4+: 0.4377 (738), recall@30 0.468, miss@30 2546
 <!-- results:end -->
 
 ## Выводы и решение
 
-Черновик. Штатный LightGBM можно обучить с готовым кэшем признаков v1. Скоринг полного окна поправки требуется для запуска варианта с разностью рангов.
+Завершено: **0.36603** @800 (632 с, 40 шардов, `train_until=2026-09-17`).
+Базовый `E-20261113-lgb-hist-v1` — **0.36829**, то есть учитель на −0.0023 ниже
+(в пределах шума val ±0.003). `val_pred.parquet` базы на кластере отсутствует,
+поэтому парный бутстреп не считался.
+
+Учитель задумывался как источник `rank_gap` для третьего пункта H-087. Обе основные
+поправки (`solo-error-cos`, `solo-error-recency`) гейт не прошли, поэтому абляция
+разности рангов не запускалась и в финальную систему учитель не входит.
+
+**Решение: rejected** как самостоятельная модель; артефакт обучен и пригоден, если
+H-087 вернут к жизни.

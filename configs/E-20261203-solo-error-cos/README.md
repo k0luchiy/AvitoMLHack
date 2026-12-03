@@ -1,15 +1,15 @@
 ---
 id: E-20261203-solo-error-cos
 hypothesis: H-087     # from HYPOTHESES.md
-status: draft            # draft | running | done | failed | abandoned
+status: done            # draft | running | done | failed | abandoned
 owner: MonoBear123
 created: 2026-12-03
 baseline: E-20261130-stage2-all-diverse
-decision: null           # accepted | rejected | inconclusive
+decision: rejected       # accepted | rejected | inconclusive
 public_ndcg: null        # score on the leaderboard, if submitted (filled by a person)
-val_ndcg: null           # written by tools/train.py
-delta: null              # written by tools/train.py (vs baseline)
-delta_ci95: null         # written by tools/train.py
+val_ndcg: 0.39223        # written by tools/train.py
+delta: -0.00006          # written by tools/train.py (vs baseline)
+delta_ci95: [-0.00024, 0.00014] # written by tools/train.py
 ---
 
 # E-20261203-solo-error-cos
@@ -90,9 +90,42 @@ uv run python tools/evaluate_residual.py configs/E-20261203-solo-error-cos/valid
 ## Результаты
 
 <!-- results:start -->
-_Заполняется автоматически `tools/train.py`._
+_Обновлено автоматически: 2026-12-04T01:51:46, commit `unknown`, артефакты: `/misc/home1/s0084/w/pc/work/runs/E-20261203-solo-error-cos`_
+
+| Метрика | Значение |
+|---|---:|
+| val NDCG | **0.39223** |
+| val NDCG@10 | 0.27236 |
+| val NDCG@30 | 0.33939 |
+| лучший шаг | 19 |
+| train: лент / строк | 157,295 / 1,270,173 |
+| признаков | 17 |
+| время обучения, с | 868 |
+| Δ к `E-20261130-stage2-all-diverse` (95% CI) | -0.00006 [-0.00024, +0.00014] |
+
+Срезы val NDCG:
+
+- feed_size: 5-20: 0.5954 (2693), recall@30 1.000, miss@30 0, 21-50: 0.4343 (3286), recall@30 0.970, miss@30 135, 51-100: 0.3537 (3138), recall@30 0.736, miss@30 1290, 101-300: 0.2858 (5306), recall@30 0.428, miss@30 5993
+- history: 0: 0.3632 (194), recall@30 0.728, miss@30 70, 1-63: 0.4026 (1760), recall@30 0.759, miss@30 639, 64-255: 0.3951 (8293), recall@30 0.723, miss@30 4410, 256: 0.3835 (4176), recall@30 0.715, miss@30 2299
+- n_pos_bin: 1: 0.3882 (10742), recall@30 0.766, miss@30 2517, 2: 0.3857 (2217), recall@30 0.658, miss@30 1515, 3: 0.4037 (726), recall@30 0.561, miss@30 957, 4+: 0.4589 (738), recall@30 0.496, miss@30 2429
 <!-- results:end -->
 
 ## Выводы и решение
 
-Черновик. Обучение поправки и её скоринг требуют реализации раннера.
+Завершено: **0.39223** (Δ к `E-20261130-stage2-all-diverse` **−0.00006**
+[−0.00024, +0.00014]). Официальный протокол `tools/evaluate_residual.py`:
+
+| Метрика | Δ |
+|---|---:|
+| полный val | −0.00006 |
+| reweighted (доли длин public) | −0.00006 |
+| aged-val | **−0.00022** |
+| recall@30 на `101–300` | **−0.00055** |
+
+`gate_passed: false`: нужен +0.002, нижняя граница CI > 0, положительный aged и рост
+recall@30. Fold-модели сходятся к loss ~1e-5 уже к 18–20 эпохе, то есть идеально
+разделяют обучающие пары, но на val это не переносится: Stage2 уже исправляет большую
+часть ошибок замороженного Solo, а остаток — шум.
+
+**Решение: rejected.** В ансамбль не берём; ветку `rank-gap` не запускали, так как гейт
+не пройден.
