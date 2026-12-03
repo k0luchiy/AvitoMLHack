@@ -39,11 +39,19 @@ def main():
     if (args.set or args.max_shards or args.pred_name or args.oof) and not args.output:
         parser.error("--set / --max-shards / --pred-name / --oof change the scores: give --output")
     cfg = load_config(args.config, args.set)
-    if cfg.get("residual") is not None:
-        parser.error("this experiment requires the Solo residual predictor, unavailable in this revision")
     if args.oof and not (cfg.get("cv") or (cfg.get("nn") or {}).get("val_cv_folds")):
         parser.error("--oof requires a cv config or nn.val_cv_folds")
-    if cfg.get("blend"):  # members' {split}_pred.parquet (run tools/predict.py for each member first)
+    if cfg.get("residual") is not None:
+        if args.max_shards is not None:
+            parser.error("--max-shards is only supported for nn configs")
+        from avito_rank.training.residual import predict_residual
+        scores = predict_residual(
+            run_dir(cfg.experiment.id) / "model",
+            args.split,
+            pred_name=args.pred_name,
+            device=(cfg.get("residual") or {}).get("device"),
+        )
+    elif cfg.get("blend"):  # members' {split}_pred.parquet (run tools/predict.py for each member first)
         scores = blend_scores(args.split, cfg.blend, pred_name=args.pred_name)
     elif cfg.get("nn"):  # neural ranker (training/nn.py) reads the raw split itself
         from avito_rank.training.nn import predict_nn

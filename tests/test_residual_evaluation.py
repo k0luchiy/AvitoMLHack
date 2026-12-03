@@ -104,22 +104,17 @@ def test_gate_ignores_reweighted_and_requires_positive_aged():
     assert res_mixed["reweighted_delta"] < 0 and res_mixed["gate_passed"]
 
 
-def test_residual_guards_block_train_and_predict(tmp_path):
-    from avito_rank.core.config import Config
-    from avito_rank.training import train
-
-    cfg = Config({"experiment": {"id": "E-test-residual"}, "residual": {"solo_run": "s"}})
-    with pytest.raises(NotImplementedError, match="residual"):
-        train(cfg)
-
+def test_predict_rejects_oof_and_max_shards_for_residual(tmp_path):
     cfg_path = tmp_path / "config.py"
     cfg_path.write_text("experiment = dict(id='E-test-residual')\nresidual = dict(solo_run='s')\n")
     repo = Path(__file__).resolve().parents[1]
-    res = subprocess.run(
-        [sys.executable, str(repo / "tools" / "predict.py"), str(cfg_path)],
-        capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(repo / "src")},
-    )
-    assert res.returncode == 2 and "residual" in res.stderr
+    env = {**os.environ, "PYTHONPATH": str(repo / "src")}
+    for flag in (["--oof"], ["--max-shards", "1"]):
+        res = subprocess.run(
+            [sys.executable, str(repo / "tools" / "predict.py"), str(cfg_path), "--output", str(tmp_path / "out.parquet"), *flag],
+            capture_output=True, text=True, env=env,
+        )
+        assert res.returncode == 2 and flag[0] in res.stderr
 
 
 def test_evaluate_residual_cli(tmp_path):
