@@ -30,11 +30,11 @@
    Slurm по умолчанию наследует экспортированные переменные; если вы задаёте `--export`, убедитесь,
    что нужные проекту переменные и окружение всё ещё доступны. Секреты MLflow не храните в командах
    `--wrap`, конфиге или логах.
-3. Посмотрите доступные разделы и узлы (`sinfo -N -o '%N %P %t %G'`). Имена `tesla-a101` и `hiperf`
+3. Посмотрите доступные разделы и узлы (`sinfo -N -o '%N %P %t %G'`). Имена `<gpu-node>` и `<partition>`
    ниже — пример. Чтобы сначала проверить доступ к узлу, не запуская обучение:
 
    ```bash
-   srun -w tesla-a101 -p hiperf -N 1 -n 1 -t 2 hostname
+   srun -w <gpu-node> -p <partition> -N 1 -n 1 -t 2 hostname
    ```
 
    Вывод должен содержать имя вычислительного узла, а не узла входа.
@@ -53,13 +53,13 @@ uv run python tools/train.py "$CFG"
 .venv/bin/python tools/launch.py local -- tools/train.py "$CFG"
 
 # Кластер: интерактивный смоук, вывод в текущем терминале
-.venv/bin/python tools/launch.py srun -w tesla-a101 -p hiperf \
+.venv/bin/python tools/launch.py srun -w <gpu-node> -p <partition> \
   --mem=40G -t 00:30:00 -c 14 -- \
   tools/train.py "$CFG" --set data.train_files=3 model.num_boost_round=200
 
 # Кластер: полный запуск в очередь
-.venv/bin/python tools/launch.py sbatch -w tesla-a101 -p hiperf \
-  --mem=40G -t 02:00:00 -c 14 --nice=100 --job-name=avito-train \
+.venv/bin/python tools/launch.py sbatch -w <gpu-node> -p <partition> \
+  --mem=40G -t 02:00:00 -c 14 --nice=100 --job-name=rank-train \
   --output="$AVITO_WORK_DIR/slurm/%x-%j.out" -- tools/train.py "$CFG"
 ```
 
@@ -68,7 +68,7 @@ uv run python tools/train.py "$CFG"
 добавив `--dry-run` перед режимом:
 
 ```bash
-.venv/bin/python tools/launch.py --dry-run sbatch -p hiperf \
+.venv/bin/python tools/launch.py --dry-run sbatch -p <partition> \
   --mem=40G -t 02:00:00 -- tools/train.py "$CFG"
 ```
 
@@ -90,7 +90,7 @@ LightGBM, `thread_count` CatBoost или число воркеров скрип�
 Другие Python-инструменты запускаются так же. Например, сборка признаков на вычислительном узле:
 
 ```bash
-.venv/bin/python tools/launch.py srun -p hiperf --mem=40G -t 01:00:00 -c 8 -- \
+.venv/bin/python tools/launch.py srun -p <partition> --mem=40G -t 01:00:00 -c 8 -- \
   tools/build_features.py --split train --max-files 40 --workers 8
 ```
 
