@@ -46,25 +46,22 @@
 | `07_baselines.md` | CatBoost и Transformer: архитектура, конфиги, CLI, зависимости |
 | `08_faq.md` | FAQ платформы + трактовка + найденные неточности |
 | `09_checklist.md` | чек-лист участия, данных, модели, сабмита, топ-10 |
-| `10_sources.md` | все ссылки, локальные снимки, SHA256, что не скачано |
-| `raw/` | офлайн-снимки страниц ODS и текст регламента |
+| `10_sources.md` | все ссылки и источники |
 
 ---
 
 ## Что в `../hack_materials`
 
-| Путь | Содержимое | Размер |
-|---|---|---|
-| `rules/Rules_Avito_tech_ML_cup_2026.pdf` | официальный регламент, 12 страниц | 150 КБ |
-| `baselines/baseline.zip` | официальный архив бейзлайнов | 37 КБ |
-| `baselines/extracted/` | распакованные скрипты, README, `pyproject.toml`, `uv.lock` | ~90 КБ |
-| `sample_submission/sample_submission.parquet` | шаблон сабмита на весь test | 16.8 МБ |
-| `dataset/readme_from_archive.md` | README из `competition.zip`, извлечён range-запросами | 12 КБ |
-| `dataset/{train,val,test}_data.meta.json` | метаданные memmap эмбеддингов | <1 КБ |
-| `dataset/download_dataset.sh` | скрипт скачивания полного архива | — |
-| `dataset/README.md` | инструкция по полному датасету | — |
+| Путь | Содержимое |
+|---|---|
+| `baselines/extracted/` | официальные бейзлайны (CatBoost, Transformer, расчёт метрики) |
+| `dataset/readme_from_archive.md` | описание структуры данных из архива |
+| `dataset/{train,val,test}_data.meta.json` | метаданные memmap эмбеддингов |
+| `dataset/download_dataset.sh` | скрипт скачивания архива соревнования |
+| `dataset/README.md` | инструкция по структуре датасета |
+| `sample_submission/README.md` | описание формата сабмита |
 
-**Полный `competition.zip` (19,25 ГБ) НЕ скачан:** на диске свободно ~2,2 ГБ. Подробности и команда для скачивания — в `../hack_materials/dataset/README.md`.
+> Сырые HTML-снимки платформы (`raw/`), PDF регламента и `baseline.zip` удалены при подготовке репозитория к публикации. Данные соревнования в репозитории не хранятся.
 
 ---
 
@@ -85,10 +82,3 @@
 - Данные: https://ods.ai/competitions/avitotechrecsys2026/dataset
 - Лидерборд: https://ods.ai/competitions/avitotechrecsys2026/leaderboard
 - Хаб Авито: https://ods.ai/hubs/avitotech
-- Чат соревнования: https://t.me/+3bJmHVSkojJkNGJi
-- Канал DS-инженеров Авито: https://t.me/+fUPXRtnIx8w5YzUy
-- Канал разработчика соревнования: https://t.me/ml_bu
-- Регламент (PDF): https://storage.yandexcloud.net/ds-ods/files/data/docs/competitions/AvitoTechMLCup_2026_Recsys/Rules_Avito_tech_ML_cup_2026.pdf
-- Полный датасет: https://storage.yandexcloud.net/avitotech-mlcup-2026/competition.zip
-- Бейзлайны: https://storage.yandexcloud.net/avitotech-mlcup-2026/baseline.zip
-- Шаблон сабмита: https://storage.yandexcloud.net/avitotech-mlcup-2026/sample_submission.parquet
