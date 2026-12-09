@@ -50,6 +50,12 @@ Early EDA (`analysis/`) uncovered several structural properties that shaped ever
 
 All decisions were made on full `val` (`14,423` feeds, exact `NDCG@all`, pessimistic tie-breaking matching the official evaluator) with 95% paired bootstrap confidence intervals and slice tracking (`feed_size`, `history_len`, `n_pos`, `cold_frac`).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ndcg-progression-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/ndcg-progression-light.svg">
+  <img alt="Full Validation NDCG Progression Across Model Families" src="docs/assets/ndcg-progression-dark.svg" width="100%">
+</picture>
+
 | Stage / Experiment | Model Family | Val NDCG | NDCG@10 | Aged-Val NDCG | Public LB | Key Takeaway |
 |---|---|---:|---:|---:|---:|---|
 | Official Baseline | CatBoost (no history) | 0.3533 | — | — | 0.3461 | Ignores user interaction history |
